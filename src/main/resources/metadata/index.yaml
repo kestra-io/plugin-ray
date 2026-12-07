@@ -1,8 +1,8 @@
 group: io.kestra.plugin.ray
 name: "ray"
 title: "Ray"
-description: "Ray plugin for Kestra"
-body: ""
+description: "Tasks that run and monitor jobs on Ray clusters."
+body: "Submit jobs to an existing Ray cluster through the Ray Jobs API, or run them on an ephemeral cluster through KubeRay RayJob resources. Both reattach to a running job after a Kestra Worker restart and stop it when the task is killed."
 videos: []
 createdBy: "Kestra Core Team"
 managedBy: "Kestra Core Team"

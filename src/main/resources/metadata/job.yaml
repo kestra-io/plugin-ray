@@ -1,0 +1,8 @@
+group: io.kestra.plugin.ray.job
+name: "job"
+title: "Ray Jobs"
+description: "Tasks that submit, inspect and stop jobs on an existing Ray cluster."
+body: "Point the tasks at the Ray dashboard address to submit an entrypoint with a runtime environment and working directory, stream its logs, reattach after a Worker restart, read its status, or stop it."
+videos: []
+createdBy: "Kestra Core Team"
+managedBy: "Kestra Core Team"

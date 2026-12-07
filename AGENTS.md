@@ -2,37 +2,41 @@
 
 ## What
 
-- Provides plugin components under `io.kestra.plugin.ray`.
-- Includes classes such as `Example`, `Trigger`.
+- Provides plugin components under `io.kestra.plugin.ray.job` (Ray Jobs REST API) and `io.kestra.plugin.ray.kuberay` (KubeRay `RayJob`).
+- Tasks: `job.Submit`, `job.Get`, `job.Stop`, `kuberay.RayJob`.
 
 ## Why
 
-- What user problem does this solve? Teams need a concrete starting point for building and validating new Kestra plugins without recreating the same project scaffolding from scratch.
-- Why would a team adopt this plugin in a workflow? It gives plugin authors a ready-made reference repo they can adapt alongside their own build, test, and publishing workflow.
-- What operational/business outcome does it enable? It shortens plugin delivery time, reduces setup mistakes, and makes internal or partner plugin development more repeatable.
+- Calling `ray job submit` from a script task does not reattach to a running Ray job after a Worker restart, does not stop it on kill or timeout, and has no structured outputs.
+- These tasks name the Ray job (or `RayJob`) after the task run to reattach, stop or delete it on `kill()`, and expose submission ID, status and dashboard URL.
 
 ## How
 
 ### Architecture
 
-Single-module plugin. Source packages under `io.kestra.plugin`:
+Single-module plugin. Source packages under `io.kestra.plugin.ray`:
 
-- `ray`
+- `job`: `AbstractRayJob` (address, token, HTTP client helpers, 404 lookup), `JobDetails` (Ray job JSON), `Submit`, `Get`, `Stop`. Uses the Kestra core HTTP client, no Ray SDK.
+- `kuberay`: `RayJob`, built on the fabric8 client and the `Connection` model of `plugin-kubernetes-lib`.
 
-Infrastructure dependencies (Docker Compose services):
+Infrastructure dependencies (`docker-compose-ci.yml`, started by `.github/setup-unit.sh`):
 
-- `app`
+- `ray-head`: Ray head node with the dashboard on port 8265, used by the `job` tests. The `kuberay` tests use the fabric8 mock server.
 
 ### Key Plugin Classes
 
-- `io.kestra.plugin.ray.Example`
+- `io.kestra.plugin.ray.job.Submit`
+- `io.kestra.plugin.ray.job.Get`
+- `io.kestra.plugin.ray.job.Stop`
+- `io.kestra.plugin.ray.kuberay.RayJob`
 
 ### Project Structure
 
 ```
 plugin-ray/
-├── src/main/java/io/kestra/plugin/ray/
-├── src/test/java/io/kestra/plugin/ray/
+├── src/main/java/io/kestra/plugin/ray/{job,kuberay}/
+├── src/test/java/io/kestra/plugin/ray/{job,kuberay}/
+├── docker-compose-ci.yml
 ├── build.gradle
 └── README.md
 ```
@@ -40,6 +44,8 @@ plugin-ray/
 ## Local rules
 
 - Base the wording on the implemented packages and classes, not on template README text.
+- The job name is `kestra-<taskRunId>`. A terminal `FAILED` or `STOPPED` job is skipped by appending `-1`, `-2`, ... so a Kestra retry reruns. `taskrun.attemptsCount` cannot be used: a Worker resubmission increments it like a retry.
+- `kill()` stops or deletes the job, `stop()` is not overridden so a graceful Worker shutdown leaves the job for reattachment.
 
 ## References
 

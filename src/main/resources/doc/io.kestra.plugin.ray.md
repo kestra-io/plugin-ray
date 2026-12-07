@@ -1,16 +1,27 @@
-This is the Kestra plugin template. Use it as a starting point for building a new plugin.
+# How to use the Ray plugin
 
-## What this template ships
+Submit and monitor [Ray](https://docs.ray.io) jobs from Kestra, on an existing cluster through the Ray Jobs REST API or on an ephemeral cluster through KubeRay `RayJob` resources.
 
-- `Example` is a sample `RunnableTask` that reverses an input string.
-- `Trigger` is a sample polling trigger that fires an execution at random.
+## Authentication
 
-## How to build your plugin
+- `io.kestra.plugin.ray.job.*`: `address` is the Ray dashboard URL (for example `http://ray-head:8265`). `token` is optional and sent as a `Bearer` header, store it as a [secret](https://kestra.io/docs/concepts/secret). `options` sets HTTP timeouts, retries, proxy and SSL.
+- `io.kestra.plugin.ray.kuberay.RayJob`: uses the shared Kubernetes `connection` (`masterUrl`, `oauthToken`, certificates). Without it, the client uses the in-cluster or kubeconfig credentials. Both can be set once with [plugin defaults](https://kestra.io/docs/workflow-components/plugin-defaults).
 
-1. Rename the package `io.kestra.plugin.ray` to your own, for example `io.kestra.plugin.myservice`.
-2. Update `group`, `name`, `title`, and `description` in `src/main/resources/metadata/index.yaml`.
-3. Replace `src/main/resources/icons/plugin-icon.svg` with your service's icon.
-4. Replace the `Example` and `Trigger` classes with your real tasks and triggers.
-5. Replace this how-to with documentation for your plugin.
+## Tasks
 
-Run `./gradlew lintPluginDocs` before pushing to validate the plugin documentation.
+### Ray Jobs API
+
+- `job.Submit`: required `address`, `entrypoint`. Optional `runtimeEnv`, `entrypointNumCpus`, `entrypointNumGpus`, `entrypointResources`, `metadata`, `wait` (default `true`), `pollFrequency` (default 5s), `namespaceFiles`, `inputFiles`. Outputs `submissionId`, `status`, `startTime`, `endTime`, `dashboardUrl` and the values the job prints as `::{"outputs": {...}}::`.
+- `job.Get`: required `address`, `submissionId`. Returns the status, message and metadata.
+- `job.Stop`: required `address`, `submissionId`. Returns whether the job was stopped.
+
+### KubeRay
+
+- `kuberay.RayJob`: required `namespace`, `entrypoint`, `rayClusterSpec`. Optional `connection`, `runtimeEnv`, `shutdownAfterJobFinishes` (default `true`), `ttlSecondsAfterFinished`, `pollFrequency`. Requires the KubeRay operator.
+
+## Behavior to know
+
+- The Ray job (or `RayJob`) is named from the task run, so a restarted Kestra Worker reattaches to it instead of submitting a second one. A job that ended `FAILED` or `STOPPED` is not reused: a retry creates a new one named `kestra-<taskRunId>-1`, `-2`, and so on.
+- Killing the execution or hitting the task `timeout` stops the Ray job (or deletes the `RayJob`). A graceful Worker shutdown does not.
+- `job.Submit` uploads `namespaceFiles` and `inputFiles` as the job working directory (a zip stored in the Ray cluster as `_ray_pkg_<hash>.zip`) and overrides `runtimeEnv.working_dir`.
+- Ray returns the whole job log on every poll, so log lines appear with a delay of up to `pollFrequency`.

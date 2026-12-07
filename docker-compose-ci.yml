@@ -1,0 +1,7 @@
+services:
+  ray-head:
+    image: rayproject/ray:2.55.1
+    command: ray start --head --dashboard-host=0.0.0.0 --num-cpus=4 --block
+    ports:
+      - "8265:8265"
+    shm_size: 2gb

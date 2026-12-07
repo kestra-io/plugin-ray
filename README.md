@@ -37,16 +37,19 @@
 
 # Kestra Ray Plugin
 
-## Why
-
-- What user problem does this solve? Teams need a concrete starting point for building and validating new Kestra plugins without recreating the same project scaffolding from scratch.
-- Why would a team adopt this plugin in a workflow? It gives plugin authors a ready-made reference repo they can adapt alongside their own build, test, and publishing workflow.
-- What operational/business outcome does it enable? It shortens plugin delivery time, reduces setup mistakes, and makes internal or partner plugin development more repeatable.
-
 ## What
 
-- Provides plugin components under `io.kestra.plugin.ray`.
-- Includes classes such as `Example`, `Trigger`.
+- Submits, monitors and stops jobs on an existing Ray cluster through the Ray Jobs REST API: `io.kestra.plugin.ray.job.Submit`, `Get` and `Stop`.
+- Runs a job on an ephemeral Ray cluster through a KubeRay `RayJob` resource: `io.kestra.plugin.ray.kuberay.RayJob`.
+
+## Why
+
+- A `ray job submit` in a script task does not reattach to the Ray job when a Kestra Worker restarts, does not stop it when the execution is killed or times out, and has no structured outputs.
+- These tasks derive the job name from the task run to reattach after a restart, stop (or delete) the job on kill or timeout, and return the job ID, status and dashboard URL.
+
+## Tests
+
+Tests for `io.kestra.plugin.ray.job` need a Ray head node on `http://localhost:8265` (override with the `RAY_ADDRESS` environment variable). Run `.github/setup-unit.sh` to start it with `docker-compose-ci.yml` and `.github/cleanup-unit.sh` to remove it. The KubeRay tests use a mocked Kubernetes API.
 
 ## Running Kestra locally with this plugin
 
