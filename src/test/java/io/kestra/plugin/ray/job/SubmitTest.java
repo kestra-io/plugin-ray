@@ -1,7 +1,6 @@
 package io.kestra.plugin.ray.job;
 
 import java.time.Duration;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -33,7 +32,7 @@ class SubmitTest extends RayClusterTest {
 
     @Test
     void shouldSubmitStreamLogsAndParseOutputs() throws Exception {
-        List<LogEntry> logs = new CopyOnWriteArrayList<>();
+        var logs = new CopyOnWriteArrayList<LogEntry>();
         var receive = TestsUtils.receive(logQueue, log -> logs.add(log.getLeft()));
 
         var task = submit("python -u -c \"import time; print('first-line'); time.sleep(4); print('last-line'); print('::{\\\"outputs\\\": {\\\"rows\\\": 42}}::')\"")
@@ -46,7 +45,7 @@ class SubmitTest extends RayClusterTest {
         assertThat(output.getStatus(), is(JobStatus.SUCCEEDED));
         assertThat(output.getOutputs().get("rows"), is(42));
         assertThat(output.getSubmissionId(), startsWith("kestra-"));
-        assertThat(output.getDashboardUrl(), endsWith("/#/jobs/" + output.getSubmissionId()));
+        assertThat(output.getDashboardUrl(), endsWith("/#/jobs/%s".formatted(output.getSubmissionId())));
         assertThat(output.getStartTime() != null && output.getEndTime() != null, is(true));
 
         var job = get(runContext, output.getSubmissionId());
@@ -90,7 +89,7 @@ class SubmitTest extends RayClusterTest {
     void shouldReattachToARunningJobWithTheSameTaskRun() throws Exception {
         var task = submit("python -c \"print('::{\\\"outputs\\\": {\\\"source\\\": \\\"second-submission\\\"}}::')\"").build();
         var runContext = runContext(task);
-        var submissionId = "kestra-" + runContext.render("{{ taskrun.id }}");
+        var submissionId = "kestra-%s".formatted(runContext.render("{{ taskrun.id }}"));
         submitRaw(runContext, submissionId, "python -u -c \"import time; time.sleep(5); print('::{\\\"outputs\\\": {\\\"source\\\": \\\"first-submission\\\"}}::')\"");
 
         var output = task.run(runContext);
@@ -104,7 +103,7 @@ class SubmitTest extends RayClusterTest {
     void shouldCollectTheResultOfAJobThatAlreadySucceeded() throws Exception {
         var task = submit("python -c \"print('::{\\\"outputs\\\": {\\\"source\\\": \\\"second-submission\\\"}}::')\"").build();
         var runContext = runContext(task);
-        var submissionId = "kestra-" + runContext.render("{{ taskrun.id }}");
+        var submissionId = "kestra-%s".formatted(runContext.render("{{ taskrun.id }}"));
         submitRaw(runContext, submissionId, "python -c \"print('::{\\\"outputs\\\": {\\\"source\\\": \\\"first-submission\\\"}}::')\"");
         awaitStatus(runContext, submissionId, JobStatus.SUCCEEDED);
 
@@ -145,7 +144,7 @@ class SubmitTest extends RayClusterTest {
     void shouldStopTheRayJobWhenKilled() throws Exception {
         var task = submit("python -c \"import time; time.sleep(120)\"").build();
         var runContext = runContext(task);
-        var submissionId = "kestra-" + runContext.render("{{ taskrun.id }}");
+        var submissionId = "kestra-%s".formatted(runContext.render("{{ taskrun.id }}"));
 
         var thread = new Thread(() ->
         {

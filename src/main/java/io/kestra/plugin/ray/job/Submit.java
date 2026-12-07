@@ -237,7 +237,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
 
             if (isKilled.get()) {
                 stopRayJob(runContext, submissionId);
-                throw new IllegalStateException("The execution was killed before Ray job '" + submissionId + "' could be followed, the job was stopped.");
+                throw new IllegalStateException("The execution was killed before Ray job '%s' could be followed, the job was stopped.".formatted(submissionId));
             }
 
             if (!rWait) {
@@ -303,7 +303,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
 
     private JobDetails findRequired(RunContext runContext, HttpClient client, String submissionId) throws Exception {
         return findJob(runContext, client, submissionId)
-            .orElseThrow(() -> new IllegalStateException("Ray job '" + submissionId + "' no longer exists, it may have been deleted from the Ray cluster."));
+            .orElseThrow(() -> new IllegalStateException("Ray job '%s' no longer exists, it may have been deleted from the Ray cluster.".formatted(submissionId)));
     }
 
     private void submit(RunContext runContext, HttpClient client, String submissionId, String rTaskRunId) throws Exception {
@@ -382,7 +382,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         var output = output(runContext, job, outputs);
         if (!job.isSucceeded()) {
             throw new RunnableTaskException(
-                "Ray job '" + submissionId + "' ended " + job.status() + (job.message() == null ? "" : ": " + failureReason(job.message())) + ". See " + output.getDashboardUrl(),
+                "Ray job '%s' ended %s%s. See %s".formatted(submissionId, job.status(), job.message() == null ? "" : ": %s".formatted(failureReason(job.message())), output.getDashboardUrl()),
                 output
             );
         }
@@ -396,7 +396,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
 
     // Ray returns the whole log on every call: only complete lines after `from` are emitted until the job ends
     private int emitNewLogs(RunContext runContext, HttpClient client, String submissionId, int from, boolean isFinal, Map<String, Object> outputs) throws Exception {
-        var response = call(runContext, client, "GET", "/api/jobs/" + submissionId + "/logs", null, Map.class);
+        var response = call(runContext, client, "GET", "/api/jobs/%s/logs".formatted(submissionId), null, Map.class);
         var logs = response.getBody() == null ? null : (String) response.getBody().get("logs");
         if (logs == null) {
             return from;
@@ -447,8 +447,8 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
             return null;
         }
 
-        var packageName = "_ray_pkg_" + hash(workingDir, files) + ".zip";
-        var path = "/api/packages/gcs/" + packageName;
+        var packageName = "_ray_pkg_%s.zip".formatted(hash(workingDir, files));
+        var path = "/api/packages/gcs/%s".formatted(packageName);
         if (callIfFound(runContext, client, "GET", path, String.class).isPresent()) {
             runContext.logger().info("Working directory package '{}' already exists on the Ray cluster", packageName);
         } else {
@@ -460,7 +460,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
             Files.delete(zip);
         }
 
-        return "gcs://" + packageName;
+        return "gcs://%s".formatted(packageName);
     }
 
     private static String hash(Path root, List<Path> files) throws IOException, NoSuchAlgorithmException {

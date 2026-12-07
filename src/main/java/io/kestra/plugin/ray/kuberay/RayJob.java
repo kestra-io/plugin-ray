@@ -110,7 +110,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
 
     private static final Set<String> TERMINAL_DEPLOYMENT_STATUSES = Set.of("Complete", "Failed", "ValidationFailed");
     private static final String LABEL_PREFIX = "kestra.io/";
-    private static final String TASK_RUN_LABEL = LABEL_PREFIX + "taskrun-id";
+    private static final String TASK_RUN_LABEL = "kestra.io/taskrun-id";
 
     @Schema(
         title = "Kubernetes connection",
@@ -207,7 +207,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
         var rPollFrequency = RayTasks.pollFrequency(runContext, pollFrequency);
         var labels = ScriptService.labels(runContext, LABEL_PREFIX);
         var rTaskRunId = runContext.render("{{ taskrun.id }}");
-        var baseName = ("kestra-" + rTaskRunId).toLowerCase();
+        var baseName = "kestra-%s".formatted(rTaskRunId).toLowerCase();
 
         try (var client = PodService.client(runContext, connection)) {
             var rayJobs = client.genericKubernetesResources(RAY_JOB).inNamespace(rNamespace);
@@ -229,7 +229,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
 
             if (isKilled.get()) {
                 delete(runContext, rNamespace, name);
-                throw new IllegalStateException("The execution was killed before RayJob '" + name + "' could be followed, the RayJob was deleted.");
+                throw new IllegalStateException("The execution was killed before RayJob '%s' could be followed, the RayJob was deleted.".formatted(name));
             }
 
             var rayJob = Await.until(
@@ -237,7 +237,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
                 {
                     var current = rayJobs.withName(name).get();
                     if (current == null) {
-                        throw new IllegalStateException("RayJob '" + name + "' no longer exists in namespace '" + rNamespace + "', it may have been deleted or reached its `ttlSecondsAfterFinished`.");
+                        throw new IllegalStateException("RayJob '%s' no longer exists in namespace '%s', it may have been deleted or reached its `ttlSecondsAfterFinished`.".formatted(name, rNamespace));
                     }
                     return isDone(current) ? current : null;
                 },
@@ -255,7 +255,11 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
             if (!isSucceeded(rayJob)) {
                 var message = rayJob.<String> get("status", "message");
                 throw new RunnableTaskException(
-                    "RayJob '" + name + "' ended " + Optional.ofNullable(status(rayJob)).map(Enum::name).orElse(rayJob.<String> get("status", "jobDeploymentStatus")) + (message == null ? "" : ": " + message),
+                    "RayJob '%s' ended %s%s".formatted(
+                        name,
+                        Optional.ofNullable(status(rayJob)).map(Enum::name).orElse(rayJob.<String> get("status", "jobDeploymentStatus")),
+                        message == null ? "" : ": %s".formatted(message)
+                    ),
                     output
                 );
             }

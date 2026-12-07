@@ -92,7 +92,7 @@ class RayJobTest {
     void shouldCreateTheRayJobAndWaitForItToSucceed() throws Exception {
         var task = task().build();
         var runContext = runContext(task);
-        var name = "kestra-" + runContext.render("{{ taskrun.id }}").toLowerCase();
+        var name = "kestra-%s".formatted(runContext.render("{{ taskrun.id }}").toLowerCase());
         var thread = finishWhenCreated(name, Map.of(
             "jobStatus", "SUCCEEDED",
             "jobDeploymentStatus", "Complete",
@@ -123,7 +123,7 @@ class RayJobTest {
     void shouldReattachToAnExistingRayJobInsteadOfCreatingAnother() throws Exception {
         var task = task().build();
         var runContext = runContext(task);
-        var name = "kestra-" + runContext.render("{{ taskrun.id }}").toLowerCase();
+        var name = "kestra-%s".formatted(runContext.render("{{ taskrun.id }}").toLowerCase());
         client.genericKubernetesResources(RAY_JOB).inNamespace("ray").resource(
             new GenericKubernetesResourceBuilder()
                 .withApiVersion("ray.io/v1")
@@ -156,7 +156,7 @@ class RayJobTest {
     void shouldFailWhenTheRayJobFailsAndCreateANewOneOnRetry() throws Exception {
         var task = task().build();
         var runContext = runContext(task);
-        var name = "kestra-" + runContext.render("{{ taskrun.id }}").toLowerCase();
+        var name = "kestra-%s".formatted(runContext.render("{{ taskrun.id }}").toLowerCase());
         var thread = finishWhenCreated(name, Map.of("jobStatus", "FAILED", "jobDeploymentStatus", "Complete", "message", "driver crashed"));
 
         var exception = assertThrows(RunnableTaskException.class, () -> task.run(runContext));
@@ -164,7 +164,7 @@ class RayJobTest {
         assertThat(exception.getMessage(), containsString("ended FAILED"));
         assertThat(exception.getMessage(), containsString("driver crashed"));
 
-        var retryThread = finishWhenCreated(name + "-1", Map.of("jobStatus", "SUCCEEDED", "jobDeploymentStatus", "Complete"));
+        var retryThread = finishWhenCreated("%s-1".formatted(name), Map.of("jobStatus", "SUCCEEDED", "jobDeploymentStatus", "Complete"));
         var output = task.run(runContext);
         retryThread.join();
 
@@ -176,7 +176,7 @@ class RayJobTest {
     void shouldDeleteTheRayJobWhenKilled() throws Exception {
         var task = task().build();
         var runContext = runContext(task);
-        var name = "kestra-" + runContext.render("{{ taskrun.id }}").toLowerCase();
+        var name = "kestra-%s".formatted(runContext.render("{{ taskrun.id }}").toLowerCase());
 
         var thread = new Thread(() ->
         {
@@ -199,24 +199,24 @@ class RayJobTest {
     void shouldReattachToTheRetryEvenWhenTheFirstRayJobWasDeleted() throws Exception {
         var task = task().build();
         var runContext = runContext(task);
-        var taskRunId = runContext.render("{{ taskrun.id }}");
-        var name = "kestra-" + taskRunId.toLowerCase();
+        var rTaskRunId = runContext.render("{{ taskrun.id }}");
+        var name = "kestra-%s".formatted(rTaskRunId.toLowerCase());
         var thread = finishWhenCreated(name, Map.of("jobStatus", "FAILED", "jobDeploymentStatus", "Complete"));
         assertThrows(RunnableTaskException.class, () -> task.run(runContext));
         thread.join();
 
         var retryThread = new Thread(() ->
         {
-            await().atMost(Duration.ofSeconds(30)).until(() -> get(name + "-1") != null);
+            await().atMost(Duration.ofSeconds(30)).until(() -> get("%s-1".formatted(name)) != null);
             client.genericKubernetesResources(RAY_JOB).inNamespace("ray").withName(name).delete();
             await().atMost(Duration.ofSeconds(30)).until(() -> get(name) == null);
-            setStatus(name + "-1", Map.of("jobStatus", "RUNNING", "jobDeploymentStatus", "Running"));
+            setStatus("%s-1".formatted(name), Map.of("jobStatus", "RUNNING", "jobDeploymentStatus", "Running"));
             try {
                 Thread.sleep(500);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            setStatus(name + "-1", Map.of("jobStatus", "SUCCEEDED", "jobDeploymentStatus", "Complete"));
+            setStatus("%s-1".formatted(name), Map.of("jobStatus", "SUCCEEDED", "jobDeploymentStatus", "Complete"));
         });
         retryThread.start();
         var firstRetry = task.run(runContext);
@@ -225,7 +225,7 @@ class RayJobTest {
 
         var restarted = task.run(runContext);
 
-        assertThat(restarted.getName(), is(name + "-1"));
+        assertThat(restarted.getName(), is("%s-1".formatted(name)));
         assertThat(restarted.getStatus(), is(JobStatus.SUCCEEDED));
         assertThat(client.genericKubernetesResources(RAY_JOB).inNamespace("ray").list().getItems().size(), is(1));
     }

@@ -77,7 +77,7 @@ public abstract class AbstractRayJob extends Task {
 
         var rToken = runContext.render(token).as(String.class);
         if (rToken.isPresent()) {
-            request.addHeader("Authorization", "Bearer " + rToken.get());
+            request.addHeader("Authorization", "Bearer %s".formatted(rToken.get()));
         }
         if (body instanceof HttpRequest.RequestBody requestBody) {
             request.body(requestBody);
@@ -102,14 +102,14 @@ public abstract class AbstractRayJob extends Task {
 
     protected Optional<JobDetails> findJob(RunContext runContext, HttpClient client, String submissionId)
         throws IllegalVariableEvaluationException, HttpClientException {
-        return callIfFound(runContext, client, "GET", "/api/jobs/" + submissionId, JobDetails.class)
+        return callIfFound(runContext, client, "GET", "/api/jobs/%s".formatted(submissionId), JobDetails.class)
             .map(response -> Optional.ofNullable(response.getBody())
-                .orElseThrow(() -> new IllegalStateException("Ray returned an empty response for job '" + submissionId + "', check that `address` points to the Ray dashboard.")));
+                .orElseThrow(() -> new IllegalStateException("Ray returned an empty response for job '%s', check that `address` points to the Ray dashboard.".formatted(submissionId))));
     }
 
     protected boolean stopJob(RunContext runContext, HttpClient client, String submissionId)
         throws IllegalVariableEvaluationException, HttpClientException {
-        var response = call(runContext, client, "POST", "/api/jobs/" + submissionId + "/stop", null, Map.class);
+        var response = call(runContext, client, "POST", "/api/jobs/%s/stop".formatted(submissionId), null, Map.class);
         return response.getBody() != null && Boolean.TRUE.equals(response.getBody().get("stopped"));
     }
 
@@ -117,12 +117,12 @@ public abstract class AbstractRayJob extends Task {
         var rSubmissionId = runContext.render(submissionId).as(String.class)
             .orElseThrow(() -> new IllegalArgumentException("`submissionId` must be set to the Ray submission ID of the job, for example the `submissionId` output of a `Submit` task."));
         if (!SUBMISSION_ID.matcher(rSubmissionId).matches()) {
-            throw new IllegalArgumentException("`submissionId` '" + rSubmissionId + "' is invalid, it can only contain letters, digits, `_` and `-`. Use the `submissionId` output of a `Submit` task.");
+            throw new IllegalArgumentException("`submissionId` '%s' is invalid, it can only contain letters, digits, `_` and `-`. Use the `submissionId` output of a `Submit` task.".formatted(rSubmissionId));
         }
         return rSubmissionId;
     }
 
     protected String dashboardUrl(RunContext runContext, String submissionId) throws IllegalVariableEvaluationException {
-        return baseUrl(runContext) + "/#/jobs/" + submissionId;
+        return "%s/#/jobs/%s".formatted(baseUrl(runContext), submissionId);
     }
 }

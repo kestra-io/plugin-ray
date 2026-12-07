@@ -58,7 +58,7 @@ abstract class RayClusterTest {
 
     protected void submitRaw(RunContext runContext, String submissionId, String entrypoint) throws Exception {
         var request = HttpRequest.builder()
-            .uri(URI.create(ADDRESS + "/api/jobs/"))
+            .uri(URI.create("%s/api/jobs/".formatted(ADDRESS)))
             .method("POST")
             .body(HttpRequest.JsonRequestBody.of(Map.of("entrypoint", entrypoint, "submission_id", submissionId, "metadata", Map.of("kestra_task_run_id", runContext.render("{{ taskrun.id }}")))))
             .build();

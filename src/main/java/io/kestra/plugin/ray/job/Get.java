@@ -63,7 +63,7 @@ public class Get extends AbstractRayJob implements RunnableTask<Get.Output> {
 
         try (var client = client(runContext)) {
             var job = findJob(runContext, client, rSubmissionId)
-                .orElseThrow(() -> new IllegalArgumentException("Ray job '" + rSubmissionId + "' does not exist, check the `submissionId`."));
+                .orElseThrow(() -> new IllegalArgumentException("Ray job '%s' does not exist, check the `submissionId`.".formatted(rSubmissionId)));
 
             return Output.builder()
                 .submissionId(job.submissionId())

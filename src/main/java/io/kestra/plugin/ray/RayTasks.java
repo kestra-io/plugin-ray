@@ -25,19 +25,17 @@ public final class RayTasks {
     private RayTasks() {
     }
 
-    /**
-     * Name of the next job to create for a task run: {@code base} when none exists, else {@code base-<highest suffix + 1>}.
-     */
+    // `base` when no job exists yet, else `base-<highest suffix + 1>`
     public static String nextName(String base, Collection<String> existingNames) {
         if (existingNames.isEmpty()) {
             return base;
         }
 
         var highest = existingNames.stream()
-            .map(name -> name.startsWith(base + "-") ? parseSuffix(name.substring(base.length() + 1)) : 0)
+            .map(name -> name.startsWith("%s-".formatted(base)) ? parseSuffix(name.substring(base.length() + 1)) : 0)
             .max(Integer::compare)
             .orElse(0);
-        return base + "-" + (highest + 1);
+        return "%s-%d".formatted(base, highest + 1);
     }
 
     private static int parseSuffix(String suffix) {
@@ -49,17 +47,14 @@ public final class RayTasks {
     }
 
     public static Duration pollFrequency(RunContext runContext, Property<Duration> property) throws IllegalVariableEvaluationException {
-        var frequency = runContext.render(property).as(Duration.class).orElse(Duration.ofSeconds(5));
-        if (frequency.isZero() || frequency.isNegative()) {
-            throw new IllegalArgumentException("`pollFrequency` must be a positive duration, for example `PT5S`, but was '" + frequency + "'.");
+        var rFrequency = runContext.render(property).as(Duration.class).orElse(Duration.ofSeconds(5));
+        if (rFrequency.isZero() || rFrequency.isNegative()) {
+            throw new IllegalArgumentException("`pollFrequency` must be a positive duration, for example `PT5S`, but was '%s'.".formatted(rFrequency));
         }
-        return frequency;
+        return rFrequency;
     }
 
-    /**
-     * Wraps a poll so an error accepted by {@code isTransient} is logged and retried, and only the fifth consecutive one is thrown.
-     * The poll returns {@code null} to keep waiting.
-     */
+    // An error accepted by `isTransient` is logged and retried, only the fifth consecutive one is thrown, a null result keeps waiting
     public static <T> Supplier<T> tolerantPoll(Logger logger, Predicate<Exception> isTransient, Callable<T> poll) throws Exception {
         var errors = new AtomicInteger();
         return throwSupplier(() ->
@@ -78,9 +73,7 @@ public final class RayTasks {
         });
     }
 
-    /**
-     * Network errors, 5xx and 429 answers of the Ray dashboard. The core HTTP client wraps timeouts in a {@link RuntimeException} caused by an {@link IOException}.
-     */
+    // The core HTTP client wraps timeouts in a RuntimeException caused by an IOException
     public static boolean isTransientHttpError(Exception e) {
         if (e instanceof HttpClientRequestException) {
             return true;
