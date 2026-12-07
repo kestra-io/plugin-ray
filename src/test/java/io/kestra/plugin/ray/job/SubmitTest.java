@@ -79,7 +79,8 @@ class SubmitTest extends RayClusterTest {
 
         var exception = assertThrows(RunnableTaskException.class, () -> task.run(runContext(task)));
 
-        assertThat(exception.getMessage(), containsString("ended FAILED"));
+        assertThat(exception.getMessage(), containsString("ended FAILED: Job entrypoint command failed with exit code 3. See "));
+        assertThat(exception.getMessage(), not(containsString("last available logs")));
         var output = (Submit.Output) exception.getOutput();
         assertThat(output.getStatus(), is(JobStatus.FAILED));
         assertThat(output.getOutputs().get("before"), is(1));

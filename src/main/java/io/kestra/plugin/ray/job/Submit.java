@@ -382,11 +382,16 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         var output = output(runContext, job, outputs);
         if (!job.isSucceeded()) {
             throw new RunnableTaskException(
-                "Ray job '" + submissionId + "' ended " + job.status() + (job.message() == null ? "" : ": " + job.message()) + ". See " + output.getDashboardUrl(),
+                "Ray job '" + submissionId + "' ended " + job.status() + (job.message() == null ? "" : ": " + failureReason(job.message())) + ". See " + output.getDashboardUrl(),
                 output
             );
         }
         return output;
+    }
+
+    // Ray appends the job logs to its failure message, they were already streamed
+    private static String failureReason(String message) {
+        return message.lines().findFirst().orElse("").replaceFirst(",? ?last available logs.*$", "");
     }
 
     // Ray returns the whole log on every call: only complete lines after `from` are emitted until the job ends
