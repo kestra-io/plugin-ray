@@ -49,7 +49,7 @@ import io.kestra.plugin.ray.RayTasks;
         A `RayJob` that ended `FAILED` or `STOPPED` is never reused, so a Kestra `retry` creates a new one under a numbered name (`kestra-<taskRunId>-1`, `-2`, ...). If a `RayJob` fails while the Worker is down, the restarted task creates a new one instead of reporting the failure.
 
         Killing the execution or hitting the task `timeout` deletes the `RayJob`, which also removes its Ray cluster. A graceful Worker shutdown leaves it running so the resubmitted task can reattach.
-        With a `ttlSecondsAfterFinished`, the operator deletes the `RayJob` after it ends, so a task that restarts later creates a new one. KubeRay does not expose the job logs, so none are streamed.
+        With `shutdownAfterJobFinishes`, the operator deletes the Ray cluster after the job ends (after `ttlSecondsAfterFinished` when set) and keeps the `RayJob` resource. KubeRay does not expose the job logs, so none are streamed.
         """
 )
 @Plugin(
@@ -173,7 +173,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
     @Schema(
         title = "Time to live after the job ends",
         description = """
-            Seconds KubeRay waits after the job ends before deleting the `RayJob` and its cluster. Must be 0 or more. Only used when `shutdownAfterJobFinishes` is `true`. By default the `RayJob` is kept.
+            Seconds KubeRay waits after the job ends before deleting its Ray cluster. Must be 0 or more. Only used when `shutdownAfterJobFinishes` is `true`. The `RayJob` resource itself is kept.
             """
     )
     @PluginProperty(group = "execution")
@@ -237,7 +237,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
                 {
                     var current = rayJobs.withName(name).get();
                     if (current == null) {
-                        throw new IllegalStateException("RayJob '%s' no longer exists in namespace '%s', it may have been deleted or reached its `ttlSecondsAfterFinished`.".formatted(name, rNamespace));
+                        throw new IllegalStateException("RayJob '%s' no longer exists in namespace '%s', it may have been deleted.".formatted(name, rNamespace));
                     }
                     return isDone(current) ? current : null;
                 },
