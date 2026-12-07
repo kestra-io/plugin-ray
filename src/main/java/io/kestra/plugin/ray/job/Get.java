@@ -48,7 +48,9 @@ import lombok.experimental.SuperBuilder;
 public class Get extends AbstractRayJob implements RunnableTask<Get.Output> {
     @Schema(
         title = "Submission ID",
-        description = "Ray submission ID of the job, as returned by the `Submit` task."
+        description = """
+            Ray submission ID of the job, as returned by the `Submit` task.
+            """
     )
     @NotNull
     @PluginProperty(group = "main")
@@ -77,25 +79,60 @@ public class Get extends AbstractRayJob implements RunnableTask<Get.Output> {
     @Builder
     @Getter
     public static class Output implements io.kestra.core.models.tasks.Output {
-        @Schema(title = "Submission ID", description = "Ray submission ID of the job.")
+        @Schema(
+            title = "Submission ID",
+            description = """
+                Ray submission ID of the job.
+                """
+        )
         private final String submissionId;
 
-        @Schema(title = "Job status", description = "Ray job status: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.")
+        @Schema(
+            title = "Job status",
+            description = """
+                Ray job status: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.
+                """
+        )
         private final JobStatus status;
 
-        @Schema(title = "Status message", description = "Details Ray reports about the status, for example the failure reason.")
+        @Schema(
+            title = "Status message",
+            description = """
+                Details Ray reports about the status, for example the failure reason.
+                """
+        )
         private final String message;
 
-        @Schema(title = "Start time", description = "When the Ray job started.")
+        @Schema(
+            title = "Start time",
+            description = """
+                When the Ray job started.
+                """
+        )
         private final Instant startTime;
 
-        @Schema(title = "End time", description = "When the Ray job ended, empty while it is running.")
+        @Schema(
+            title = "End time",
+            description = """
+                When the Ray job ended, empty while it is running.
+                """
+        )
         private final Instant endTime;
 
-        @Schema(title = "Job metadata", description = "Metadata stored on the Ray job, including the Kestra flow, execution and task run IDs.")
+        @Schema(
+            title = "Job metadata",
+            description = """
+                Metadata stored on the Ray job, including the Kestra flow, execution and task run IDs.
+                """
+        )
         private final Map<String, String> metadata;
 
-        @Schema(title = "Dashboard URL", description = "Link to the job in the Ray dashboard.")
+        @Schema(
+            title = "Dashboard URL",
+            description = """
+                Link to the job in the Ray dashboard.
+                """
+        )
         private final String dashboardUrl;
     }
 }

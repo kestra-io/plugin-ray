@@ -32,7 +32,9 @@ public abstract class AbstractRayJob extends Task {
 
     @Schema(
         title = "Ray dashboard address",
-        description = "Base URL of the Ray dashboard that serves the Jobs API, for example `http://ray-head:8265`."
+        description = """
+            Base URL of the Ray dashboard that serves the Jobs API, for example `http://ray-head:8265`.
+            """
     )
     @NotNull
     @PluginProperty(group = "connection")
@@ -50,7 +52,9 @@ public abstract class AbstractRayJob extends Task {
 
     @Schema(
         title = "HTTP client options",
-        description = "Timeouts, proxy and SSL settings applied to the Ray dashboard requests."
+        description = """
+            Timeouts, proxy and SSL settings applied to the Ray dashboard requests.
+            """
     )
     @PluginProperty(group = "advanced")
     protected HttpConfiguration options;
@@ -65,8 +69,7 @@ public abstract class AbstractRayJob extends Task {
         return rAddress.endsWith("/") ? rAddress.substring(0, rAddress.length() - 1) : rAddress;
     }
 
-    protected <T> HttpResponse<T> call(RunContext runContext, HttpClient client, String method, String path, Object body, Class<T> responseType)
-        throws IllegalVariableEvaluationException, HttpClientException {
+    protected HttpRequest.HttpRequestBuilder request(RunContext runContext, String method, String path) throws IllegalVariableEvaluationException {
         var request = HttpRequest.builder()
             .uri(URI.create(baseUrl(runContext) + path))
             .method(method);
@@ -75,6 +78,12 @@ public abstract class AbstractRayJob extends Task {
         if (rToken.isPresent()) {
             request.addHeader("Authorization", "Bearer " + rToken.get());
         }
+        return request;
+    }
+
+    protected <T> HttpResponse<T> call(RunContext runContext, HttpClient client, String method, String path, Object body, Class<T> responseType)
+        throws IllegalVariableEvaluationException, HttpClientException {
+        var request = request(runContext, method, path);
         if (body instanceof HttpRequest.RequestBody requestBody) {
             request.body(requestBody);
         } else if (body != null) {

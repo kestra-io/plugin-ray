@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -20,13 +21,12 @@ import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.core.utils.Await;
 import io.kestra.plugin.kubernetes.shared.models.Connection;
+import io.kestra.plugin.kubernetes.shared.services.PodService;
 import io.kestra.plugin.ray.JobStatus;
 import io.kestra.plugin.ray.RayTasks;
-import io.kestra.plugin.kubernetes.shared.services.PodService;
 
 import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
 import io.fabric8.kubernetes.api.model.GenericKubernetesResourceBuilder;
-import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.base.ResourceDefinitionContext;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Min;
@@ -122,7 +122,9 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
 
     @Schema(
         title = "Namespace",
-        description = "Kubernetes namespace where the `RayJob` is created."
+        description = """
+            Kubernetes namespace where the `RayJob` is created.
+            """
     )
     @NotNull
     @PluginProperty(group = "main")
@@ -130,7 +132,9 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
 
     @Schema(
         title = "Entrypoint",
-        description = "Shell command that Ray runs as the job driver, for example `python train.py`."
+        description = """
+            Shell command that Ray runs as the job driver, for example `python train.py`.
+            """
     )
     @NotNull
     @PluginProperty(group = "main")
@@ -138,7 +142,9 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
 
     @Schema(
         title = "Ray cluster spec",
-        description = "The `rayClusterSpec` of the `RayJob`, as defined by the [KubeRay API](https://docs.ray.io/en/latest/cluster/kubernetes/user-guides/rayjob-quick-start.html), with `headGroupSpec` and `workerGroupSpecs`."
+        description = """
+            The `rayClusterSpec` of the `RayJob`, as defined by the [KubeRay API](https://docs.ray.io/en/latest/cluster/kubernetes/user-guides/rayjob-quick-start.html), with `headGroupSpec` and `workerGroupSpecs`.
+            """
     )
     @NotNull
     @PluginProperty(group = "main")
@@ -216,16 +222,17 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
             if (existing.isEmpty()) {
                 logger.info("Creating RayJob '{}' in namespace '{}'", name, rNamespace);
                 rayJobs.resource(rayJob(runContext, rNamespace, name, labels)).create();
-                if (isKilled.get()) {
-                    delete(runContext, rNamespace, name);
-                    throw new IllegalStateException("The execution was killed while RayJob '" + name + "' was being created, the RayJob was deleted.");
-                }
             } else {
                 logger.info("Reattaching to RayJob '{}' in namespace '{}' ({})", name, rNamespace, status(existing.get()));
             }
 
+            if (isKilled.get()) {
+                delete(runContext, rNamespace, name);
+                throw new IllegalStateException("The execution was killed before RayJob '" + name + "' could be followed, the RayJob was deleted.");
+            }
+
             var rayJob = Await.until(
-                RayTasks.tolerantPoll(logger, KubernetesClientException.class, () ->
+                RayTasks.tolerantPoll(logger, RayTasks::isTransientKubernetesError, () ->
                 {
                     var current = rayJobs.withName(name).get();
                     if (current == null) {
@@ -247,7 +254,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
             if (!isSucceeded(rayJob)) {
                 var message = rayJob.<String> get("status", "message");
                 throw new RunnableTaskException(
-                    "RayJob '" + name + "' ended " + status(rayJob) + " (deployment status " + rayJob.<String> get("status", "jobDeploymentStatus") + ")" + (message == null ? "" : ": " + message),
+                    "RayJob '" + name + "' ended " + Optional.ofNullable(status(rayJob)).map(Enum::name).orElse(rayJob.<String> get("status", "jobDeploymentStatus")) + (message == null ? "" : ": " + message),
                     output
                 );
             }
@@ -323,19 +330,44 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
     @Builder
     @Getter
     public static class Output implements io.kestra.core.models.tasks.Output {
-        @Schema(title = "RayJob name", description = "Name of the `RayJob` resource, derived from the task run.")
+        @Schema(
+            title = "RayJob name",
+            description = """
+                Name of the `RayJob` resource, derived from the task run.
+                """
+        )
         private final String name;
 
-        @Schema(title = "Job status", description = "Ray job status reported by KubeRay: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.")
+        @Schema(
+            title = "Job status",
+            description = """
+                Ray job status reported by KubeRay: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.
+                """
+        )
         private final JobStatus status;
 
-        @Schema(title = "Start time", description = "When KubeRay started the `RayJob`.")
+        @Schema(
+            title = "Start time",
+            description = """
+                When KubeRay started the `RayJob`.
+                """
+        )
         private final Instant startTime;
 
-        @Schema(title = "End time", description = "When the `RayJob` ended.")
+        @Schema(
+            title = "End time",
+            description = """
+                When the `RayJob` ended.
+                """
+        )
         private final Instant endTime;
 
-        @Schema(title = "Dashboard URL", description = "In-cluster URL of the Ray dashboard, set by KubeRay when available.")
+        @Schema(
+            title = "Dashboard URL",
+            description = """
+                In-cluster URL of the Ray dashboard, set by KubeRay when available.
+                """
+        )
         private final String dashboardUrl;
     }
 }

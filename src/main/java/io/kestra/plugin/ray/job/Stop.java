@@ -44,7 +44,9 @@ import lombok.experimental.SuperBuilder;
 public class Stop extends AbstractRayJob implements RunnableTask<Stop.Output> {
     @Schema(
         title = "Submission ID",
-        description = "Ray submission ID of the job to stop, as returned by the `Submit` task."
+        description = """
+            Ray submission ID of the job to stop, as returned by the `Submit` task.
+            """
     )
     @NotNull
     @PluginProperty(group = "main")
@@ -64,7 +66,12 @@ public class Stop extends AbstractRayJob implements RunnableTask<Stop.Output> {
     @Builder
     @Getter
     public static class Output implements io.kestra.core.models.tasks.Output {
-        @Schema(title = "Stopped", description = "Whether Ray stopped the job, `false` when it had already ended.")
+        @Schema(
+            title = "Stopped",
+            description = """
+                Whether Ray stopped the job, `false` when it had already ended.
+                """
+        )
         private final boolean stopped;
     }
 }
