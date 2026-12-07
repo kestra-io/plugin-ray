@@ -1,0 +1,8 @@
+group: io.kestra.plugin.ray.kuberay
+name: "kuberay"
+title: "KubeRay"
+description: "Tasks that run Ray jobs on an ephemeral cluster through KubeRay."
+body: "Create a RayJob custom resource with a Ray cluster spec and an entrypoint, wait for it to finish, and delete it when the task is killed."
+videos: []
+createdBy: "Kestra Core Team"
+managedBy: "Kestra Core Team"

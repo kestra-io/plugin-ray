@@ -49,6 +49,9 @@ dependencies {
     annotationProcessor group: "io.kestra", name: "processor", version: kestraVersion
     compileOnly group: "io.kestra", name: "core", version: kestraVersion
     compileOnly group: "io.kestra", name: "script", version: kestraVersion
+
+    // Shared Kubernetes connection model, brings io.fabric8:kubernetes-client transitively
+    implementation 'io.kestra.plugin:plugin-kubernetes-lib:1.2.5'
 }
 
 
@@ -87,6 +90,7 @@ dependencies {
     testImplementation "org.junit.jupiter:junit-jupiter-engine"
     testImplementation "org.hamcrest:hamcrest"
     testImplementation "org.hamcrest:hamcrest-library"
+    testImplementation 'io.fabric8:kubernetes-server-mock:7.9.0'
 }
 
 /**********************************************************************************************************************\

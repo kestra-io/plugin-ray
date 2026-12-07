@@ -1,0 +1,24 @@
+id: ray_submit_get
+namespace: sanitychecks.plugin-ray
+
+tasks:
+  - id: submit
+    type: io.kestra.plugin.ray.job.Submit
+    address: http://localhost:8265
+    entrypoint: python hello.py
+    inputFiles:
+      hello.py: |
+        print('::{"outputs": {"greeting": "hello"}}::')
+    pollFrequency: PT1S
+
+  - id: get
+    type: io.kestra.plugin.ray.job.Get
+    address: http://localhost:8265
+    submissionId: "{{ outputs.submit.submissionId }}"
+
+  - id: check
+    type: io.kestra.plugin.core.execution.Assert
+    errorMessage: "Unexpected Ray job result"
+    conditions:
+      - "{{ outputs.submit.outputs.greeting == 'hello' }}"
+      - "{{ outputs.get.status == 'SUCCEEDED' }}"
