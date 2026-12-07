@@ -123,7 +123,7 @@ public abstract class AbstractRayJob extends Task {
             .map(response -> response.getBody() != null && Boolean.TRUE.equals(response.getBody().get("stopped")));
     }
 
-    // An error that is transient is logged and retried, only the fifth consecutive one is thrown, a null result keeps waiting
+    // A null result tells Await.until to keep polling
     protected static <T> Supplier<T> tolerantPoll(Logger logger, Callable<T> poll) throws Exception {
         var errors = new AtomicInteger();
         return throwSupplier(() ->

@@ -51,7 +51,7 @@ dependencies {
     compileOnly group: "io.kestra", name: "script", version: kestraVersion
 
     // Shared Kubernetes connection model, brings io.fabric8:kubernetes-client transitively
-    api 'io.kestra.plugin:plugin-kubernetes-lib:1.2.5'
+    implementation 'io.kestra.plugin:plugin-kubernetes-lib:1.2.5'
 }
 
 

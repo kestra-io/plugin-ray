@@ -12,6 +12,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,6 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
-import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
@@ -258,7 +258,6 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
     private record Target(String submissionId, JobDetails existing) {
     }
 
-    // Probes kestra-<id>, kestra-<id>-1, ... until the first missing one: a job that did not end FAILED or STOPPED is reused, else the first missing name is submitted
     private Target resolve(RunContext runContext, HttpClient client, String baseSubmissionId) throws Exception {
         var submissionId = baseSubmissionId;
         for (var attempt = 1;; attempt++) {
@@ -453,7 +452,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
                 content.transferTo(OutputStream.nullOutputStream());
             }
         }
-        return Hex.encodeHexString(digest.digest()).substring(0, 32);
+        return HexFormat.of().formatHex(digest.digest()).substring(0, 32);
     }
 
     private static Path zip(RunContext runContext, Path root, List<Path> files) throws IOException {
