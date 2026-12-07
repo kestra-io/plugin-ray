@@ -1,5 +1,6 @@
 package io.kestra.plugin.ray.job;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.Map;
 
@@ -15,7 +16,10 @@ import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.utils.IdUtils;
 import io.kestra.core.utils.TestsUtils;
 
+import io.kestra.plugin.ray.JobStatus;
 import jakarta.inject.Inject;
+
+import static org.awaitility.Awaitility.await;
 
 @KestraTest
 @Execution(ExecutionMode.SAME_THREAD)
@@ -48,11 +52,15 @@ abstract class RayClusterTest {
             .run(runContext);
     }
 
+    protected void awaitStatus(RunContext runContext, String submissionId, JobStatus status) {
+        await().atMost(Duration.ofSeconds(60)).until(() -> get(runContext, submissionId).getStatus() == status);
+    }
+
     protected void submitRaw(RunContext runContext, String submissionId, String entrypoint) throws Exception {
         var request = HttpRequest.builder()
-            .uri(java.net.URI.create(ADDRESS + "/api/jobs/"))
+            .uri(URI.create(ADDRESS + "/api/jobs/"))
             .method("POST")
-            .body(HttpRequest.JsonRequestBody.of(Map.of("entrypoint", entrypoint, "submission_id", submissionId)))
+            .body(HttpRequest.JsonRequestBody.of(Map.of("entrypoint", entrypoint, "submission_id", submissionId, "metadata", Map.of("kestra_task_run_id", runContext.render("{{ taskrun.id }}")))))
             .build();
         try (var client = new HttpClient(runContext, null)) {
             client.request(request, String.class);

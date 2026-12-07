@@ -3,6 +3,7 @@ package io.kestra.plugin.ray.job;
 import java.net.URI;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.HttpRequest;
@@ -27,6 +28,8 @@ import lombok.experimental.SuperBuilder;
 @Getter
 @NoArgsConstructor
 public abstract class AbstractRayJob extends Task {
+    private static final Pattern SUBMISSION_ID = Pattern.compile("[A-Za-z0-9_-]+");
+
     @Schema(
         title = "Ray dashboard address",
         description = "Base URL of the Ray dashboard that serves the Jobs API, for example `http://ray-head:8265`."
@@ -37,7 +40,9 @@ public abstract class AbstractRayJob extends Task {
 
     @Schema(
         title = "Authentication token",
-        description = "Token sent as a `Bearer` authorization header. Leave empty when the Ray dashboard has no authentication."
+        description = """
+            Token sent as a `Bearer` authorization header. Leave empty when the Ray dashboard has no authentication.
+            """
     )
     @PluginProperty(secret = true, group = "connection")
     @ToString.Exclude
@@ -45,7 +50,7 @@ public abstract class AbstractRayJob extends Task {
 
     @Schema(
         title = "HTTP client options",
-        description = "Timeouts, retries, proxy and SSL settings applied to the Ray dashboard requests."
+        description = "Timeouts, proxy and SSL settings applied to the Ray dashboard requests."
     )
     @PluginProperty(group = "advanced")
     protected HttpConfiguration options;
@@ -102,6 +107,15 @@ public abstract class AbstractRayJob extends Task {
         throws IllegalVariableEvaluationException, HttpClientException {
         var response = call(runContext, client, "POST", "/api/jobs/" + submissionId + "/stop", null, Map.class);
         return response.getBody() != null && Boolean.TRUE.equals(response.getBody().get("stopped"));
+    }
+
+    protected String renderSubmissionId(RunContext runContext, Property<String> submissionId) throws IllegalVariableEvaluationException {
+        var rSubmissionId = runContext.render(submissionId).as(String.class)
+            .orElseThrow(() -> new IllegalArgumentException("`submissionId` must be set to the Ray submission ID of the job, for example the `submissionId` output of a `Submit` task."));
+        if (!SUBMISSION_ID.matcher(rSubmissionId).matches()) {
+            throw new IllegalArgumentException("`submissionId` '" + rSubmissionId + "' is invalid, it can only contain letters, digits, `_` and `-`. Use the `submissionId` output of a `Submit` task.");
+        }
+        return rSubmissionId;
     }
 
     protected String dashboardUrl(RunContext runContext, String submissionId) throws IllegalVariableEvaluationException {

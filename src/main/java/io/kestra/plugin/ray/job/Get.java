@@ -9,6 +9,7 @@ import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.runners.RunContext;
+import io.kestra.plugin.ray.JobStatus;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
@@ -22,7 +23,9 @@ import lombok.experimental.SuperBuilder;
 @NoArgsConstructor
 @Schema(
     title = "Get the status of a Ray job",
-    description = "Returns the status and metadata of a Ray job by `submissionId`. Use it after a `Submit` task with `wait: false`. The task succeeds whatever the job status is."
+    description = """
+        Returns the status and metadata of a Ray job by `submissionId`. Use it after a `Submit` task with `wait: false`. The task succeeds whatever the job status is.
+        """
 )
 @Plugin(
     examples = {
@@ -53,7 +56,7 @@ public class Get extends AbstractRayJob implements RunnableTask<Get.Output> {
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        var rSubmissionId = runContext.render(submissionId).as(String.class).orElseThrow();
+        var rSubmissionId = renderSubmissionId(runContext, submissionId);
 
         try (var client = client(runContext)) {
             var job = findJob(runContext, client, rSubmissionId)
@@ -78,7 +81,7 @@ public class Get extends AbstractRayJob implements RunnableTask<Get.Output> {
         private final String submissionId;
 
         @Schema(title = "Job status", description = "Ray job status: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.")
-        private final String status;
+        private final JobStatus status;
 
         @Schema(title = "Status message", description = "Details Ray reports about the status, for example the failure reason.")
         private final String message;

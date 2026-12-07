@@ -1,0 +1,75 @@
+package io.kestra.plugin.ray;
+
+import java.time.Duration;
+import java.util.Collection;
+import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+
+import org.slf4j.Logger;
+
+import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.models.property.Property;
+import io.kestra.core.runners.RunContext;
+
+import static io.kestra.core.utils.Rethrow.throwSupplier;
+
+public final class RayTasks {
+    private static final int MAX_CONSECUTIVE_POLL_ERRORS = 5;
+
+    private RayTasks() {
+    }
+
+    /**
+     * Name of the next job to create for a task run: {@code base} when none exists, else {@code base-<highest suffix + 1>}.
+     */
+    public static String nextName(String base, Collection<String> existingNames) {
+        if (existingNames.isEmpty()) {
+            return base;
+        }
+
+        var highest = existingNames.stream()
+            .map(name -> name.startsWith(base + "-") ? parseSuffix(name.substring(base.length() + 1)) : 0)
+            .max(Integer::compare)
+            .orElse(0);
+        return base + "-" + (highest + 1);
+    }
+
+    private static int parseSuffix(String suffix) {
+        try {
+            return Integer.parseInt(suffix);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    public static Duration pollFrequency(RunContext runContext, Property<Duration> property) throws IllegalVariableEvaluationException {
+        var frequency = runContext.render(property).as(Duration.class).orElse(Duration.ofSeconds(5));
+        if (frequency.isZero() || frequency.isNegative()) {
+            throw new IllegalArgumentException("`pollFrequency` must be a positive duration, for example `PT5S`, but was '" + frequency + "'.");
+        }
+        return frequency;
+    }
+
+    /**
+     * Wraps a poll so an error of {@code transientType} is logged and retried, and only the fifth consecutive one is thrown.
+     * The poll returns {@code null} to keep waiting.
+     */
+    public static <T> Supplier<T> tolerantPoll(Logger logger, Class<? extends Exception> transientType, Callable<T> poll) throws Exception {
+        var errors = new AtomicInteger();
+        return throwSupplier(() ->
+        {
+            try {
+                var result = poll.call();
+                errors.set(0);
+                return result;
+            } catch (Exception e) {
+                if (!transientType.isInstance(e) || errors.incrementAndGet() >= MAX_CONSECUTIVE_POLL_ERRORS) {
+                    throw e;
+                }
+                logger.warn("Status check failed ({}/{} consecutive errors), retrying: {}", errors.get(), MAX_CONSECUTIVE_POLL_ERRORS, e.getMessage());
+                return null;
+            }
+        });
+    }
+}

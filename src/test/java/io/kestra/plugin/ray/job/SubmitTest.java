@@ -13,6 +13,7 @@ import io.kestra.core.models.tasks.RunnableTaskException;
 import io.kestra.core.queues.QueueFactoryInterface;
 import io.kestra.core.queues.QueueInterface;
 import io.kestra.core.utils.TestsUtils;
+import io.kestra.plugin.ray.JobStatus;
 
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
@@ -42,7 +43,7 @@ class SubmitTest extends RayClusterTest {
 
         var output = task.run(runContext);
 
-        assertThat(output.getStatus(), is("SUCCEEDED"));
+        assertThat(output.getStatus(), is(JobStatus.SUCCEEDED));
         assertThat(output.getOutputs().get("rows"), is(42));
         assertThat(output.getSubmissionId(), startsWith("kestra-"));
         assertThat(output.getDashboardUrl(), endsWith("/#/jobs/" + output.getSubmissionId()));
@@ -68,7 +69,7 @@ class SubmitTest extends RayClusterTest {
 
         var output = task.run(runContext(task));
 
-        assertThat(output.getStatus(), is("SUCCEEDED"));
+        assertThat(output.getStatus(), is(JobStatus.SUCCEEDED));
         assertThat(output.getOutputs().get("source"), is("working-dir"));
     }
 
@@ -80,7 +81,7 @@ class SubmitTest extends RayClusterTest {
 
         assertThat(exception.getMessage(), containsString("ended FAILED"));
         var output = (Submit.Output) exception.getOutput();
-        assertThat(output.getStatus(), is("FAILED"));
+        assertThat(output.getStatus(), is(JobStatus.FAILED));
         assertThat(output.getOutputs().get("before"), is(1));
     }
 
@@ -94,7 +95,7 @@ class SubmitTest extends RayClusterTest {
         var output = task.run(runContext);
 
         assertThat(output.getSubmissionId(), is(submissionId));
-        assertThat(output.getStatus(), is("SUCCEEDED"));
+        assertThat(output.getStatus(), is(JobStatus.SUCCEEDED));
         assertThat(output.getOutputs().get("source"), is("first-submission"));
     }
 
@@ -104,8 +105,7 @@ class SubmitTest extends RayClusterTest {
         var runContext = runContext(task);
         var submissionId = "kestra-" + runContext.render("{{ taskrun.id }}");
         submitRaw(runContext, submissionId, "python -c \"print('::{\\\"outputs\\\": {\\\"source\\\": \\\"first-submission\\\"}}::')\"");
-        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(60))
-            .until(() -> "SUCCEEDED".equals(get(runContext, submissionId).getStatus()));
+        awaitStatus(runContext, submissionId, JobStatus.SUCCEEDED);
 
         var output = task.run(runContext);
 
@@ -123,7 +123,7 @@ class SubmitTest extends RayClusterTest {
         var output = retried.run(runContext);
 
         assertThat(output.getSubmissionId(), endsWith("-1"));
-        assertThat(output.getStatus(), is("SUCCEEDED"));
+        assertThat(output.getStatus(), is(JobStatus.SUCCEEDED));
         assertThat(output.getOutputs().get("attempt"), is(2));
     }
 
@@ -134,7 +134,7 @@ class SubmitTest extends RayClusterTest {
 
         var output = task.run(runContext);
 
-        assertThat(output.getStatus(), not(is("SUCCEEDED")));
+        assertThat(output.getStatus(), not(JobStatus.SUCCEEDED));
         assertThat(get(runContext, output.getSubmissionId()).getSubmissionId(), is(output.getSubmissionId()));
 
         task.kill();
@@ -155,13 +155,11 @@ class SubmitTest extends RayClusterTest {
             }
         });
         thread.start();
-        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(60))
-            .until(() -> "RUNNING".equals(get(runContext, submissionId).getStatus()));
+        awaitStatus(runContext, submissionId, JobStatus.RUNNING);
 
         task.kill();
 
-        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(60))
-            .until(() -> "STOPPED".equals(get(runContext, submissionId).getStatus()));
+        awaitStatus(runContext, submissionId, JobStatus.STOPPED);
         thread.join(30_000);
     }
 }

@@ -2,7 +2,6 @@ package io.kestra.plugin.ray.kuberay;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -16,22 +15,24 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.models.tasks.RunnableTaskException;
 import io.kestra.core.models.tasks.Task;
+import io.kestra.core.models.tasks.runners.ScriptService;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.core.utils.Await;
 import io.kestra.plugin.kubernetes.shared.models.Connection;
+import io.kestra.plugin.ray.JobStatus;
+import io.kestra.plugin.ray.RayTasks;
 import io.kestra.plugin.kubernetes.shared.services.PodService;
 
 import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
 import io.fabric8.kubernetes.api.model.GenericKubernetesResourceBuilder;
-import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.base.ResourceDefinitionContext;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
-
-import static io.kestra.core.utils.Rethrow.throwSupplier;
 
 @SuperBuilder
 @ToString
@@ -43,12 +44,11 @@ import static io.kestra.core.utils.Rethrow.throwSupplier;
     description = """
         Creates a KubeRay `RayJob` custom resource, which starts an ephemeral Ray cluster for the job, and waits until the job ends. The task fails when the job ends `FAILED` or `STOPPED`. The KubeRay operator must be installed in the cluster.
 
-        The resource name is derived from the task run (`kestra-<taskRunId>`) and labeled with the Kestra flow, namespace, execution and task run, so when a Kestra Worker restarts the task reattaches to the existing `RayJob` instead of creating a second one.
-        When the previous `RayJob` of this task run ended `FAILED` or `STOPPED` (for example a Kestra `retry`), a new one is created under a numbered name (`kestra-<taskRunId>-1`, `-2`, ...).
-        If a `RayJob` fails while the Worker is down, the restarted task creates a new one instead of reporting the failure.
+        The resource name is derived from the task run (`kestra-<taskRunId>`) and labeled with `kestra.io/taskrun-id` and the Kestra flow, namespace, execution and task. When a Kestra Worker restarts, the task lists the `RayJob` resources labeled with its task run: it reattaches to one that is still running, else collects the result of one that succeeded, else creates a new one.
+        A `RayJob` that ended `FAILED` or `STOPPED` is never reused, so a Kestra `retry` creates a new one under a numbered name (`kestra-<taskRunId>-1`, `-2`, ...). If a `RayJob` fails while the Worker is down, the restarted task creates a new one instead of reporting the failure.
 
         Killing the execution or hitting the task `timeout` deletes the `RayJob`, which also removes its Ray cluster. A graceful Worker shutdown leaves it running so the resubmitted task can reattach.
-        With a `ttlSecondsAfterFinished`, the operator deletes the `RayJob` after it ends, so a task that restarts later creates a new one.
+        With a `ttlSecondsAfterFinished`, the operator deletes the `RayJob` after it ends, so a task that restarts later creates a new one. KubeRay does not expose the job logs, so none are streamed.
         """
 )
 @Plugin(
@@ -107,14 +107,15 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
         .withNamespaced(true)
         .build();
 
-    private static final Set<String> TERMINAL_JOB_STATUSES = Set.of("SUCCEEDED", "FAILED", "STOPPED");
     private static final Set<String> TERMINAL_DEPLOYMENT_STATUSES = Set.of("Complete", "Failed", "ValidationFailed");
-    private static final int MAX_NAME_LENGTH = 40;
-    private static final int MAX_LABEL_LENGTH = 63;
+    private static final String LABEL_PREFIX = "kestra.io/";
+    private static final String TASK_RUN_LABEL = LABEL_PREFIX + "taskrun-id";
 
     @Schema(
         title = "Kubernetes connection",
-        description = "Connection settings for the cluster. If omitted, the client resolves credentials in order: system properties, environment variables, kubeconfig, then in-cluster service account."
+        description = """
+            Connection settings for the cluster. If omitted, the client resolves credentials in order: system properties, environment variables, kubeconfig, then in-cluster service account.
+            """
     )
     @PluginProperty(group = "connection")
     private Connection connection;
@@ -145,14 +146,18 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
 
     @Schema(
         title = "Runtime environment",
-        description = "Ray [runtime environment](https://docs.ray.io/en/latest/ray-core/handling-dependencies.html#runtime-environments), for example `pip`, `uv`, `conda` or `env_vars`. Sent to KubeRay as `runtimeEnvYAML`."
+        description = """
+            Ray [runtime environment](https://docs.ray.io/en/latest/ray-core/handling-dependencies.html#runtime-environments), for example `pip`, `uv`, `conda` or `env_vars`. Sent to KubeRay as `runtimeEnvYAML`.
+            """
     )
     @PluginProperty(group = "execution")
     private Property<Map<String, Object>> runtimeEnv;
 
     @Schema(
         title = "Shutdown the cluster after the job",
-        description = "Whether KubeRay deletes the Ray cluster once the job ends. Default `true`."
+        description = """
+            Whether KubeRay deletes the Ray cluster once the job ends. Default `true`.
+            """
     )
     @Builder.Default
     @PluginProperty(group = "execution")
@@ -160,14 +165,18 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
 
     @Schema(
         title = "Time to live after the job ends",
-        description = "Seconds KubeRay waits after the job ends before deleting the `RayJob` and its cluster. Only used when `shutdownAfterJobFinishes` is `true`. By default the `RayJob` is kept."
+        description = """
+            Seconds KubeRay waits after the job ends before deleting the `RayJob` and its cluster. Must be 0 or more. Only used when `shutdownAfterJobFinishes` is `true`. By default the `RayJob` is kept.
+            """
     )
     @PluginProperty(group = "execution")
-    private Property<Integer> ttlSecondsAfterFinished;
+    private Property<@Min(0) Integer> ttlSecondsAfterFinished;
 
     @Schema(
         title = "Poll frequency",
-        description = "Interval between status checks while waiting. Default 5s."
+        description = """
+            Interval between status checks while waiting, it must be positive. Default 5s. A status check that fails is retried, the task fails after 5 consecutive errors.
+            """
     )
     @Builder.Default
     @PluginProperty(group = "execution")
@@ -186,37 +195,41 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
     @Override
     public Output run(RunContext runContext) throws Exception {
         var logger = runContext.logger();
-        var rNamespace = runContext.render(namespace).as(String.class).orElseThrow();
-        var rPollFrequency = runContext.render(pollFrequency).as(Duration.class).orElse(Duration.ofSeconds(5));
-        var baseName = resourceName(runContext.render("{{ taskrun.id }}"));
+        var rNamespace = runContext.render(namespace).as(String.class)
+            .orElseThrow(() -> new IllegalArgumentException("`namespace` must be set to the Kubernetes namespace of the RayJob, for example `ray`."));
+        var rPollFrequency = RayTasks.pollFrequency(runContext, pollFrequency);
+        var labels = ScriptService.labels(runContext, LABEL_PREFIX);
+        var taskRunId = runContext.render("{{ taskrun.id }}");
+        var baseName = ("kestra-" + taskRunId).toLowerCase();
 
         try (var client = PodService.client(runContext, connection)) {
             var rayJobs = client.genericKubernetesResources(RAY_JOB).inNamespace(rNamespace);
 
-            var name = baseName;
-            var existing = rayJobs.withName(name).get();
-            for (var attempt = 1; existing != null && isDone(existing) && !isSucceeded(existing); attempt++) {
-                logger.info("RayJob '{}' ended {}, creating a new one", name, jobStatus(existing));
-                name = baseName + "-" + attempt;
-                existing = rayJobs.withName(name).get();
-            }
+            var taskRunJobs = rayJobs.withLabel(TASK_RUN_LABEL, labels.get(TASK_RUN_LABEL)).list().getItems();
+            var existing = taskRunJobs.stream().filter(rayJob -> !isDone(rayJob)).findFirst()
+                .or(() -> taskRunJobs.stream().filter(RayJob::isSucceeded).findFirst());
+            var name = existing.map(rayJob -> rayJob.getMetadata().getName())
+                .orElseGet(() -> RayTasks.nextName(baseName, taskRunJobs.stream().map(rayJob -> rayJob.getMetadata().getName()).toList()));
 
-            var rName = name;
-            killable.set(() -> delete(runContext, rNamespace, rName));
+            killable.set(() -> delete(runContext, rNamespace, name));
 
-            if (existing == null) {
-                rayJobs.resource(rayJob(runContext, rNamespace, name)).create();
-                logger.info("Created RayJob '{}' in namespace '{}'", name, rNamespace);
+            if (existing.isEmpty()) {
+                logger.info("Creating RayJob '{}' in namespace '{}'", name, rNamespace);
+                rayJobs.resource(rayJob(runContext, rNamespace, name, labels)).create();
+                if (isKilled.get()) {
+                    delete(runContext, rNamespace, name);
+                    throw new IllegalStateException("The execution was killed while RayJob '" + name + "' was being created, the RayJob was deleted.");
+                }
             } else {
-                logger.info("Reattaching to RayJob '{}' in namespace '{}' ({})", name, rNamespace, jobStatus(existing));
+                logger.info("Reattaching to RayJob '{}' in namespace '{}' ({})", name, rNamespace, status(existing.get()));
             }
 
             var rayJob = Await.until(
-                throwSupplier(() ->
+                RayTasks.tolerantPoll(logger, KubernetesClientException.class, () ->
                 {
-                    var current = rayJobs.withName(rName).get();
+                    var current = rayJobs.withName(name).get();
                     if (current == null) {
-                        throw new IllegalStateException("RayJob '" + rName + "' no longer exists in namespace '" + rNamespace + "', it may have been deleted or reached its `ttlSecondsAfterFinished`.");
+                        throw new IllegalStateException("RayJob '" + name + "' no longer exists in namespace '" + rNamespace + "', it may have been deleted or reached its `ttlSecondsAfterFinished`.");
                     }
                     return isDone(current) ? current : null;
                 }),
@@ -225,8 +238,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
 
             var output = Output.builder()
                 .name(name)
-                .namespace(rNamespace)
-                .jobStatus(jobStatus(rayJob))
+                .status(status(rayJob))
                 .startTime(instant(rayJob, "startTime"))
                 .endTime(instant(rayJob, "endTime"))
                 .dashboardUrl(rayJob.<String> get("status", "dashboardURL"))
@@ -235,7 +247,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
             if (!isSucceeded(rayJob)) {
                 var message = rayJob.<String> get("status", "message");
                 throw new RunnableTaskException(
-                    "RayJob '" + name + "' ended " + jobStatus(rayJob) + " (deployment status " + rayJob.<String> get("status", "jobDeploymentStatus") + ")" + (message == null ? "" : ": " + message),
+                    "RayJob '" + name + "' ended " + status(rayJob) + " (deployment status " + rayJob.<String> get("status", "jobDeploymentStatus") + ")" + (message == null ? "" : ": " + message),
                     output
                 );
             }
@@ -255,7 +267,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
     }
 
     private void delete(RunContext runContext, String rNamespace, String name) {
-        try (KubernetesClient client = PodService.client(runContext, connection)) {
+        try (var client = PodService.client(runContext, connection)) {
             runContext.logger().info("Deleting RayJob '{}' in namespace '{}'", name, rNamespace);
             client.genericKubernetesResources(RAY_JOB).inNamespace(rNamespace).withName(name).delete();
         } catch (Exception e) {
@@ -263,9 +275,10 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
         }
     }
 
-    private GenericKubernetesResource rayJob(RunContext runContext, String rNamespace, String name) throws Exception {
+    private GenericKubernetesResource rayJob(RunContext runContext, String rNamespace, String name, Map<String, String> labels) throws Exception {
         var spec = new LinkedHashMap<String, Object>();
-        spec.put("entrypoint", runContext.render(entrypoint).as(String.class).orElseThrow());
+        spec.put("entrypoint", runContext.render(entrypoint).as(String.class)
+            .orElseThrow(() -> new IllegalArgumentException("`entrypoint` must be set to the command Ray runs, for example `python train.py`.")));
         spec.put("rayClusterSpec", runContext.render(rayClusterSpec).asMap(String.class, Object.class));
         spec.put("shutdownAfterJobFinishes", runContext.render(shutdownAfterJobFinishes).as(Boolean.class).orElse(true));
 
@@ -274,12 +287,6 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
             spec.put("runtimeEnvYAML", JacksonMapper.ofYaml().writeValueAsString(rRuntimeEnv));
         }
         runContext.render(ttlSecondsAfterFinished).as(Integer.class).ifPresent(ttl -> spec.put("ttlSecondsAfterFinished", ttl));
-
-        var labels = new HashMap<String, String>();
-        labels.put("kestra.io/flow-id", labelValue(runContext.render("{{ flow.id }}")));
-        labels.put("kestra.io/namespace", labelValue(runContext.render("{{ flow.namespace }}")));
-        labels.put("kestra.io/execution-id", labelValue(runContext.render("{{ execution.id }}")));
-        labels.put("kestra.io/task-run-id", labelValue(runContext.render("{{ taskrun.id }}")));
 
         return new GenericKubernetesResourceBuilder()
             .withApiVersion("ray.io/v1")
@@ -293,28 +300,18 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
             .build();
     }
 
-    private static String resourceName(String taskRunId) {
-        var name = ("kestra-" + taskRunId).toLowerCase().replaceAll("[^a-z0-9-]", "-");
-        return name.length() > MAX_NAME_LENGTH ? name.substring(0, MAX_NAME_LENGTH).replaceAll("-+$", "") : name;
-    }
-
-    private static String labelValue(String value) {
-        var label = value.replaceAll("[^A-Za-z0-9_.-]", "-");
-        label = label.length() > MAX_LABEL_LENGTH ? label.substring(0, MAX_LABEL_LENGTH) : label;
-        return label.replaceAll("^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "");
-    }
-
-    private static String jobStatus(GenericKubernetesResource rayJob) {
-        return rayJob.<String> get("status", "jobStatus");
+    private static JobStatus status(GenericKubernetesResource rayJob) {
+        return JobStatus.of(rayJob.<String> get("status", "jobStatus"));
     }
 
     private static boolean isSucceeded(GenericKubernetesResource rayJob) {
-        return "SUCCEEDED".equals(jobStatus(rayJob));
+        return status(rayJob) == JobStatus.SUCCEEDED;
     }
 
     private static boolean isDone(GenericKubernetesResource rayJob) {
+        var status = status(rayJob);
         var deploymentStatus = rayJob.<String> get("status", "jobDeploymentStatus");
-        return (jobStatus(rayJob) != null && TERMINAL_JOB_STATUSES.contains(jobStatus(rayJob)))
+        return (status != null && status.isTerminal())
             || (deploymentStatus != null && TERMINAL_DEPLOYMENT_STATUSES.contains(deploymentStatus));
     }
 
@@ -329,11 +326,8 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
         @Schema(title = "RayJob name", description = "Name of the `RayJob` resource, derived from the task run.")
         private final String name;
 
-        @Schema(title = "Namespace", description = "Kubernetes namespace of the `RayJob`.")
-        private final String namespace;
-
-        @Schema(title = "Job status", description = "Ray job status reported by KubeRay: `SUCCEEDED`, `FAILED` or `STOPPED`.")
-        private final String jobStatus;
+        @Schema(title = "Job status", description = "Ray job status reported by KubeRay: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.")
+        private final JobStatus status;
 
         @Schema(title = "Start time", description = "When KubeRay started the `RayJob`.")
         private final Instant startTime;

@@ -1,20 +1,27 @@
 package io.kestra.plugin.ray.job;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.Writer;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -23,26 +30,35 @@ import org.apache.commons.codec.binary.Hex;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.HttpRequest;
+import io.kestra.core.http.HttpResponse;
 import io.kestra.core.http.client.HttpClient;
+import io.kestra.core.http.client.HttpClientException;
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.InputFilesInterface;
 import io.kestra.core.models.tasks.NamespaceFiles;
+import io.kestra.core.models.tasks.NamespaceFilesInterface;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.models.tasks.RunnableTaskException;
 import io.kestra.core.models.tasks.runners.PluginUtilsService;
 import io.kestra.core.runners.FilesService;
 import io.kestra.core.runners.RunContext;
+import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.core.utils.Await;
 import io.kestra.core.utils.NamespaceFilesUtils;
 
+import io.kestra.plugin.ray.JobStatus;
+import io.kestra.plugin.ray.RayTasks;
+
+import com.fasterxml.jackson.core.JsonToken;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
 
-import static io.kestra.core.utils.Rethrow.throwSupplier;
 
 @SuperBuilder
 @ToString
@@ -54,13 +70,12 @@ import static io.kestra.core.utils.Rethrow.throwSupplier;
     description = """
         Submits an entrypoint to the Ray Jobs API, streams its logs into the task logs and fails the task when the Ray job ends `FAILED` or `STOPPED`.
 
-        The `submissionId` is derived from the task run, so when a Kestra Worker restarts the task reattaches to the Ray job that is still running, or collects the result of one that already finished, instead of submitting it twice.
-        When the previous Ray job of this task run ended `FAILED` or `STOPPED` (for example a Kestra `retry` of a failed job), a new Ray job is submitted under a numbered `submissionId` (`kestra-<taskRunId>-1`, `-2`, ...).
-        If a Ray job fails while the Worker is down, the restarted task submits a new one instead of reporting the failure.
+        The `submissionId` is derived from the task run (`kestra-<taskRunId>`), and the Ray job is tagged with the task run ID in its metadata. When a Kestra Worker restarts, the task looks up the Ray jobs of its task run: it reattaches to one that is still running, else collects the result of one that succeeded, else submits a new job.
+        A job that ended `FAILED` or `STOPPED` is never reused, so a Kestra `retry` submits a new job under a numbered `submissionId` (`kestra-<taskRunId>-1`, `-2`, ...). If a Ray job fails while the Worker is down, the restarted task submits a new one instead of reporting the failure.
 
         Killing the execution or hitting the task `timeout` stops the Ray job. A graceful Worker shutdown leaves it running so the resubmitted task can reattach.
 
-        Logs are read when the job's logs endpoint is polled, so lines appear with a delay of up to `pollFrequency`. Print `::{"outputs": {"key": "value"}}::` on its own line from the job to expose values as task outputs.
+        Logs are read when the job's logs endpoint is polled, so lines appear with a delay of up to `pollFrequency`, and a task that reattaches re-emits the job logs from the start. Print `::{"outputs": {"key": "value"}}::` on its own line from the job to expose values as task outputs.
         """
 )
 @Plugin(
@@ -111,8 +126,9 @@ import static io.kestra.core.utils.Rethrow.throwSupplier;
         )
     }
 )
-public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output> {
+public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output>, NamespaceFilesInterface, InputFilesInterface {
     private static final String SUBMISSION_ID_PREFIX = "kestra-";
+    private static final String TASK_RUN_METADATA_KEY = "kestra_task_run_id";
 
     @Schema(
         title = "Entrypoint",
@@ -133,17 +149,21 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
 
     @Schema(
         title = "Entrypoint CPUs",
-        description = "CPU cores reserved for the entrypoint process, separately from the Ray tasks and actors it creates."
+        description = """
+            CPU cores reserved for the entrypoint process, separately from the Ray tasks and actors it creates. Must be 0 or more.
+            """
     )
     @PluginProperty(group = "execution")
-    private Property<Double> entrypointNumCpus;
+    private Property<@DecimalMin("0") Double> entrypointNumCpus;
 
     @Schema(
         title = "Entrypoint GPUs",
-        description = "GPUs reserved for the entrypoint process, separately from the Ray tasks and actors it creates."
+        description = """
+            GPUs reserved for the entrypoint process, separately from the Ray tasks and actors it creates. Must be 0 or more.
+            """
     )
     @PluginProperty(group = "execution")
-    private Property<Double> entrypointNumGpus;
+    private Property<@DecimalMin("0") Double> entrypointNumGpus;
 
     @Schema(
         title = "Entrypoint custom resources",
@@ -154,14 +174,18 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
 
     @Schema(
         title = "Job metadata",
-        description = "Key/value strings stored on the Ray job. The Kestra `kestra_flow_id`, `kestra_namespace`, `kestra_execution_id` and `kestra_task_run_id` keys are always added and take precedence."
+        description = """
+            Key/value strings stored on the Ray job. The Kestra `kestra_flow_id`, `kestra_namespace`, `kestra_execution_id` and `kestra_task_run_id` keys are always added and take precedence.
+            """
     )
     @PluginProperty(group = "advanced")
     private Property<Map<String, String>> metadata;
 
     @Schema(
         title = "Wait for the job",
-        description = "When `true` (default), waits for the Ray job to end and fails the task if it did not succeed. When `false`, returns right after the job is submitted, use `io.kestra.plugin.ray.job.Get` to check it later."
+        description = """
+            When `true` (default), waits for the Ray job to end and fails the task if it did not succeed. When `false`, returns right after the job is submitted, use `io.kestra.plugin.ray.job.Get` to check it later.
+            """
     )
     @Builder.Default
     @PluginProperty(group = "execution")
@@ -169,24 +193,16 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
 
     @Schema(
         title = "Poll frequency",
-        description = "Interval between status checks and log fetches while waiting. Default 5s."
+        description = """
+            Interval between status checks and log fetches while waiting, it must be positive. Default 5s. A status check that fails is retried, the task fails after 5 consecutive errors.
+            """
     )
     @Builder.Default
     @PluginProperty(group = "execution")
     private Property<Duration> pollFrequency = Property.ofValue(Duration.ofSeconds(5));
 
-    @Schema(
-        title = "Namespace files",
-        description = "Namespace files zipped and uploaded to Ray as the job working directory."
-    )
-    @PluginProperty(group = "source")
     private NamespaceFiles namespaceFiles;
 
-    @Schema(
-        title = "Input files",
-        description = "Files created from a map of file name to content (or `kestra://` URI), zipped and uploaded to Ray as the job working directory."
-    )
-    @PluginProperty(dynamic = true, group = "source")
     private Object inputFiles;
 
     @Getter(AccessLevel.NONE)
@@ -203,25 +219,28 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
     public Output run(RunContext runContext) throws Exception {
         var logger = runContext.logger();
         var rWait = runContext.render(wait).as(Boolean.class).orElse(true);
-        var rPollFrequency = runContext.render(pollFrequency).as(Duration.class).orElse(Duration.ofSeconds(5));
-        var baseSubmissionId = SUBMISSION_ID_PREFIX + runContext.render("{{ taskrun.id }}");
+        var rPollFrequency = RayTasks.pollFrequency(runContext, pollFrequency);
+        var taskRunId = runContext.render("{{ taskrun.id }}");
+        var baseSubmissionId = SUBMISSION_ID_PREFIX + taskRunId;
 
         try (var client = client(runContext)) {
-            var submissionId = baseSubmissionId;
-            var existing = findJob(runContext, client, submissionId);
-            for (var attempt = 1; existing.isPresent() && !existing.get().isSucceeded() && existing.get().isTerminal(); attempt++) {
-                logger.info("Ray job '{}' ended {}, submitting a new one", submissionId, existing.get().status());
-                submissionId = baseSubmissionId + "-" + attempt;
-                existing = findJob(runContext, client, submissionId);
-            }
+            var taskRunJobs = findTaskRunJobs(runContext, client, taskRunId);
+            var existing = taskRunJobs.stream().filter(job -> !job.isTerminal()).findFirst()
+                .or(() -> taskRunJobs.stream().filter(JobDetails::isSucceeded).findFirst());
+            var submissionId = existing.map(JobDetails::submissionId)
+                .orElseGet(() -> RayTasks.nextName(baseSubmissionId, taskRunJobs.stream().map(JobDetails::submissionId).toList()));
 
-            var rSubmissionId = submissionId;
-            killable.set(() -> stop(runContext, rSubmissionId));
+            killable.set(() -> stop(runContext, submissionId));
 
             if (existing.isEmpty()) {
+                logger.info("Submitting Ray job '{}'", submissionId);
                 submit(runContext, client, submissionId);
+                if (isKilled.get()) {
+                    stop(runContext, submissionId);
+                    throw new IllegalStateException("The execution was killed while Ray job '" + submissionId + "' was being submitted, the job was stopped.");
+                }
             } else {
-                logger.info("Reattaching to Ray job '{}' ({})", submissionId, existing.get().status());
+                logger.info("Reattaching to Ray job '{}' ({}), its logs are emitted again from the start", submissionId, existing.get().status());
             }
 
             if (!rWait) {
@@ -251,6 +270,17 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         }
     }
 
+    private List<JobDetails> findTaskRunJobs(RunContext runContext, HttpClient client, String taskRunId) throws Exception {
+        var response = call(runContext, client, "GET", "/api/jobs/", null, JobDetails[].class);
+        if (response.getBody() == null) {
+            return List.of();
+        }
+
+        return Arrays.stream(response.getBody())
+            .filter(job -> job.submissionId() != null && job.metadata() != null && taskRunId.equals(job.metadata().get(TASK_RUN_METADATA_KEY)))
+            .toList();
+    }
+
     private JobDetails findRequired(RunContext runContext, HttpClient client, String submissionId) throws Exception {
         return findJob(runContext, client, submissionId)
             .orElseThrow(() -> new IllegalStateException("Ray job '" + submissionId + "' no longer exists, it may have been deleted from the Ray cluster."));
@@ -258,7 +288,8 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
 
     private void submit(RunContext runContext, HttpClient client, String submissionId) throws Exception {
         var body = new HashMap<String, Object>();
-        body.put("entrypoint", runContext.render(entrypoint).as(String.class).orElseThrow());
+        body.put("entrypoint", runContext.render(entrypoint).as(String.class)
+            .orElseThrow(() -> new IllegalArgumentException("`entrypoint` must be set to the command Ray runs, for example `python train.py`.")));
         body.put("submission_id", submissionId);
 
         var rRuntimeEnv = new HashMap<>(runContext.render(runtimeEnv).asMap(String.class, Object.class));
@@ -274,7 +305,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         rMetadata.put("kestra_flow_id", runContext.render("{{ flow.id }}"));
         rMetadata.put("kestra_namespace", runContext.render("{{ flow.namespace }}"));
         rMetadata.put("kestra_execution_id", runContext.render("{{ execution.id }}"));
-        rMetadata.put("kestra_task_run_id", runContext.render("{{ taskrun.id }}"));
+        rMetadata.put(TASK_RUN_METADATA_KEY, runContext.render("{{ taskrun.id }}"));
         body.put("metadata", rMetadata);
 
         runContext.render(entrypointNumCpus).as(Double.class).ifPresent(value -> body.put("entrypoint_num_cpus", value));
@@ -285,15 +316,14 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         }
 
         call(runContext, client, "POST", "/api/jobs/", body, Map.class);
-        runContext.logger().info("Submitted Ray job '{}'", submissionId);
     }
 
     private Output waitForJob(RunContext runContext, HttpClient client, String submissionId, Duration pollFrequency) throws Exception {
         var outputs = new HashMap<String, Object>();
-        var emitted = new int[] { 0 };
+        var emitted = new long[] { 0 };
 
         var job = Await.until(
-            throwSupplier(() ->
+            RayTasks.tolerantPoll(runContext.logger(), HttpClientException.class, () ->
             {
                 var current = findRequired(runContext, client, submissionId);
                 emitted[0] = emitNewLogs(runContext, client, submissionId, emitted[0], current.isTerminal(), outputs);
@@ -312,22 +342,36 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         return output;
     }
 
-    // Ray returns the whole log on every call, only complete lines are emitted until the job ends
-    private int emitNewLogs(RunContext runContext, HttpClient client, String submissionId, int from, boolean isFinal, Map<String, Object> outputs) throws Exception {
-        var response = call(runContext, client, "GET", "/api/jobs/" + submissionId + "/logs", null, Map.class);
-        var logs = response.getBody() == null ? null : (String) response.getBody().get("logs");
-        if (logs == null) {
-            return from;
+    // Ray returns the whole log on every call: the log is streamed, the first `from` chars are skipped and only complete lines are emitted until the job ends
+    private long emitNewLogs(RunContext runContext, HttpClient client, String submissionId, long from, boolean isFinal, Map<String, Object> outputs) throws Exception {
+        var request = HttpRequest.builder()
+            .uri(URI.create(baseUrl(runContext) + "/api/jobs/" + submissionId + "/logs"))
+            .method("GET");
+        var rToken = runContext.render(getToken()).as(String.class);
+        if (rToken.isPresent()) {
+            request.addHeader("Authorization", "Bearer " + rToken.get());
         }
 
-        var end = isFinal ? logs.length() : logs.lastIndexOf('\n') + 1;
-        if (end <= from) {
-            return from;
+        var writer = new NewLinesWriter(from, line -> outputs.putAll(PluginUtilsService.parseOut(line, runContext.logger(), runContext, false, Instant.now())));
+        var failure = new AtomicReference<Exception>();
+        client.request(request.build(), (Consumer<HttpResponse<InputStream>>) response ->
+        {
+            try (var parser = JacksonMapper.ofJson().getFactory().createParser(response.getBody())) {
+                while (parser.nextToken() != null) {
+                    if (parser.currentToken() == JsonToken.FIELD_NAME && "logs".equals(parser.currentName()) && parser.nextToken() == JsonToken.VALUE_STRING) {
+                        parser.getText(writer);
+                        break;
+                    }
+                }
+            } catch (IOException e) {
+                failure.set(e);
+            }
+        });
+        if (failure.get() != null) {
+            throw failure.get();
         }
 
-        logs.substring(from, end).lines()
-            .forEach(line -> outputs.putAll(PluginUtilsService.parseOut(line, runContext.logger(), runContext, false, Instant.now())));
-        return end;
+        return writer.finish(isFinal);
     }
 
     private Output output(RunContext runContext, JobDetails job, Map<String, Object> outputs) throws IllegalVariableEvaluationException {
@@ -355,7 +399,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
 
         var workingDir = runContext.workingDir().path();
         List<Path> files;
-        try (Stream<Path> walk = Files.walk(workingDir)) {
+        try (var walk = Files.walk(workingDir)) {
             files = walk
                 .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                 .sorted()
@@ -372,7 +416,9 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         } else {
             var zip = zip(runContext, workingDir, files);
             runContext.logger().info("Uploading working directory package '{}' ({} files)", packageName, files.size());
-            call(runContext, client, "PUT", path, HttpRequest.ByteArrayRequestBody.of(Files.readAllBytes(zip)), String.class);
+            try (var content = Files.newInputStream(zip)) {
+                call(runContext, client, "PUT", path, HttpRequest.InputStreamRequestBody.of(content), String.class);
+            }
             Files.delete(zip);
         }
 
@@ -382,16 +428,18 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
     private static String hash(Path root, List<Path> files) throws IOException, NoSuchAlgorithmException {
         var digest = MessageDigest.getInstance("SHA-256");
         for (var file : files) {
-            digest.update(entryName(root, file).getBytes());
+            digest.update(entryName(root, file).getBytes(StandardCharsets.UTF_8));
             digest.update((byte) 0);
-            digest.update(Files.readAllBytes(file));
+            try (var content = new DigestInputStream(Files.newInputStream(file), digest)) {
+                content.transferTo(OutputStream.nullOutputStream());
+            }
         }
         return Hex.encodeHexString(digest.digest()).substring(0, 32);
     }
 
     private static Path zip(RunContext runContext, Path root, List<Path> files) throws IOException {
         var zip = runContext.workingDir().createTempFile(".zip");
-        try (OutputStream out = Files.newOutputStream(zip); var zipOut = new ZipOutputStream(out)) {
+        try (var out = Files.newOutputStream(zip); var zipOut = new ZipOutputStream(out, StandardCharsets.UTF_8)) {
             for (var file : files) {
                 zipOut.putNextEntry(new ZipEntry(entryName(root, file)));
                 Files.copy(file, zipOut);
@@ -405,6 +453,64 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         return root.relativize(file).toString().replace('\\', '/');
     }
 
+    /**
+     * Receives the characters of the {@code logs} JSON string, skips those already emitted and hands complete lines to {@code onLine}.
+     */
+    private static final class NewLinesWriter extends Writer {
+        private final Consumer<String> onLine;
+        private final StringBuilder line = new StringBuilder();
+        private long toSkip;
+        private long position;
+        private long emittedUpTo;
+
+        private NewLinesWriter(long alreadyEmitted, Consumer<String> onLine) {
+            this.toSkip = alreadyEmitted;
+            this.position = alreadyEmitted;
+            this.emittedUpTo = alreadyEmitted;
+            this.onLine = onLine;
+        }
+
+        @Override
+        public void write(char[] buffer, int offset, int length) {
+            for (var i = offset; i < offset + length; i++) {
+                if (toSkip > 0) {
+                    toSkip--;
+                    continue;
+                }
+                position++;
+                if (buffer[i] == '\n') {
+                    emit();
+                    emittedUpTo = position;
+                } else {
+                    line.append(buffer[i]);
+                }
+            }
+        }
+
+        // `position` of a skipped char was already counted by the previous call through `alreadyEmitted`
+        private long finish(boolean isFinal) {
+            if (isFinal && !line.isEmpty()) {
+                emit();
+                emittedUpTo = position;
+            }
+            return emittedUpTo;
+        }
+
+        private void emit() {
+            var text = line.toString();
+            line.setLength(0);
+            onLine.accept(text.endsWith("\r") ? text.substring(0, text.length() - 1) : text);
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
     @Builder
     @Getter
     public static class Output implements io.kestra.core.models.tasks.Output {
@@ -412,7 +518,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         private final String submissionId;
 
         @Schema(title = "Job status", description = "Ray job status: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED` or `STOPPED`.")
-        private final String status;
+        private final JobStatus status;
 
         @Schema(title = "Start time", description = "When the Ray job started.")
         private final Instant startTime;

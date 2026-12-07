@@ -19,7 +19,9 @@ import lombok.experimental.SuperBuilder;
 @NoArgsConstructor
 @Schema(
     title = "Stop a Ray job",
-    description = "Asks Ray to stop a job by `submissionId`. The `stopped` output is `false` when the job had already ended."
+    description = """
+        Asks Ray to stop a job by `submissionId`. The `stopped` output is `false` when the job had already ended.
+        """
 )
 @Plugin(
     examples = {
@@ -50,7 +52,7 @@ public class Stop extends AbstractRayJob implements RunnableTask<Stop.Output> {
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        var rSubmissionId = runContext.render(submissionId).as(String.class).orElseThrow();
+        var rSubmissionId = renderSubmissionId(runContext, submissionId);
 
         try (var client = client(runContext)) {
             return Output.builder()
