@@ -11,19 +11,26 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.NotNull;
+import lombok.*;
+import lombok.experimental.SuperBuilder;
 import org.apache.commons.codec.binary.Hex;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.HttpRequest;
@@ -46,12 +53,6 @@ import io.kestra.core.utils.NamespaceFilesUtils;
 import io.kestra.plugin.ray.JobStatus;
 import io.kestra.plugin.ray.RayTasks;
 
-import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.DecimalMin;
-import jakarta.validation.constraints.NotNull;
-import lombok.*;
-import lombok.experimental.SuperBuilder;
-
 @SuperBuilder
 @ToString
 @EqualsAndHashCode
@@ -67,7 +68,7 @@ import lombok.experimental.SuperBuilder;
 
         Killing the execution or hitting the task `timeout` stops the Ray job. A graceful Worker shutdown leaves it running so the resubmitted task can reattach.
 
-        Logs are read when the job's logs endpoint is polled, so lines appear with a delay of up to `pollFrequency`, and a task that reattaches re-emits the job logs from the start. Reading logs is best effort: a failed log fetch is logged as a warning and never fails the task, and a log larger than Jackson's 20M-character string limit stops being streamed while the job is still followed to completion. Print `::{"outputs": {"key": "value"}}::` on its own line from the job to expose values as task outputs.
+        Logs are read when the job's logs endpoint is polled, so lines appear with a delay of up to `pollFrequency`, and a task that reattaches re-emits the job logs from the start. Reading logs is best effort: a failed log fetch is logged as a warning and never fails the task, and a log larger than Jackson's 20M-character string limit stops being streamed while the job is still followed to completion. Ray returns the whole log on every poll, so a long and verbose job makes each poll heavier, raise `pollFrequency` for such jobs. Print `::{"outputs": {"key": "value"}}::` on its own line from the job to expose values as task outputs.
         """
 )
 @Plugin(
@@ -136,7 +137,8 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         title = "Runtime environment",
         description = """
             Ray [runtime environment](https://docs.ray.io/en/latest/ray-core/handling-dependencies.html#runtime-environments) passed through as is, for example `pip`, `uv`, `conda` or `env_vars`.
-            When `namespaceFiles` or `inputFiles` are set, `working_dir` is overridden with the uploaded files."""
+            When `namespaceFiles` or `inputFiles` are set, `working_dir` is overridden with the uploaded files.
+            """
     )
     @PluginProperty(group = "execution")
     private Property<Map<String, Object>> runtimeEnv;
@@ -218,33 +220,23 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         var logger = runContext.logger();
         var rWait = runContext.render(wait).as(Boolean.class).orElse(true);
         var rPollFrequency = RayTasks.pollFrequency(runContext, pollFrequency);
-        var taskRunId = runContext.render("{{ taskrun.id }}");
-        var baseSubmissionId = SUBMISSION_ID_PREFIX + taskRunId;
+        var rTaskRunId = runContext.render("{{ taskrun.id }}");
 
         try (var client = client(runContext)) {
-            var baseJob = findJob(runContext, client, baseSubmissionId);
-            Optional<JobDetails> existing = Optional.empty();
-            var submissionId = baseSubmissionId;
-            if (baseJob.isPresent()) {
-                var taskRunJobs = findTaskRunJobs(runContext, client, taskRunId);
-                existing = taskRunJobs.stream().filter(job -> !job.isTerminal()).findFirst()
-                    .or(() -> taskRunJobs.stream().filter(JobDetails::isSucceeded).findFirst());
-                submissionId = existing.map(JobDetails::submissionId)
-                    .orElseGet(() -> RayTasks.nextName(baseSubmissionId, taskRunJobs.stream().map(JobDetails::submissionId).toList()));
-            }
+            var target = resolve(runContext, client, SUBMISSION_ID_PREFIX + rTaskRunId, rTaskRunId);
+            var submissionId = target.submissionId();
 
-            var rSubmissionId = submissionId;
-            killable.set(() -> stop(runContext, rSubmissionId));
+            killable.set(() -> stopRayJob(runContext, submissionId));
 
-            if (existing.isEmpty()) {
+            if (target.existing() == null) {
                 logger.info("Submitting Ray job '{}'", submissionId);
-                submit(runContext, client, submissionId, taskRunId);
+                submit(runContext, client, submissionId, rTaskRunId);
             } else {
-                logger.info("Reattaching to Ray job '{}' ({}), its logs are emitted again from the start", submissionId, existing.get().status());
+                logger.info("Reattaching to Ray job '{}' ({}), its logs are emitted again from the start", submissionId, target.existing().status());
             }
 
             if (isKilled.get()) {
-                stop(runContext, submissionId);
+                stopRayJob(runContext, submissionId);
                 throw new IllegalStateException("The execution was killed before Ray job '" + submissionId + "' could be followed, the job was stopped.");
             }
 
@@ -266,7 +258,30 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         }
     }
 
-    private void stop(RunContext runContext, String submissionId) {
+    private record Target(String submissionId, JobDetails existing) {
+    }
+
+    private Target resolve(RunContext runContext, HttpClient client, String baseSubmissionId, String rTaskRunId) throws Exception {
+        var baseJob = findJob(runContext, client, baseSubmissionId);
+        if (baseJob.isEmpty()) {
+            return new Target(baseSubmissionId, null);
+        }
+        if (!baseJob.get().isTerminal() || baseJob.get().isSucceeded()) {
+            return new Target(baseSubmissionId, baseJob.get());
+        }
+
+        var taskRunJobs = new ArrayList<>(findTaskRunJobs(runContext, client, rTaskRunId));
+        if (taskRunJobs.stream().noneMatch(job -> baseSubmissionId.equals(job.submissionId()))) {
+            taskRunJobs.add(baseJob.get());
+        }
+        var existing = taskRunJobs.stream().filter(job -> !job.isTerminal()).findFirst()
+            .or(() -> taskRunJobs.stream().filter(JobDetails::isSucceeded).findFirst());
+        return existing
+            .map(job -> new Target(job.submissionId(), job))
+            .orElseGet(() -> new Target(RayTasks.nextName(baseSubmissionId, taskRunJobs.stream().map(JobDetails::submissionId).toList()), null));
+    }
+
+    private void stopRayJob(RunContext runContext, String submissionId) {
         try (var client = client(runContext)) {
             runContext.logger().info("Stopping Ray job '{}'", submissionId);
             stopJob(runContext, client, submissionId);
@@ -275,14 +290,14 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         }
     }
 
-    private List<JobDetails> findTaskRunJobs(RunContext runContext, HttpClient client, String taskRunId) throws Exception {
+    private List<JobDetails> findTaskRunJobs(RunContext runContext, HttpClient client, String rTaskRunId) throws Exception {
         var response = call(runContext, client, "GET", "/api/jobs/", null, JobDetails[].class);
         if (response.getBody() == null) {
             return List.of();
         }
 
         return Arrays.stream(response.getBody())
-            .filter(job -> job.submissionId() != null && job.metadata() != null && taskRunId.equals(job.metadata().get(TASK_RUN_METADATA_KEY)))
+            .filter(job -> job.submissionId() != null && job.metadata() != null && rTaskRunId.equals(job.metadata().get(TASK_RUN_METADATA_KEY)))
             .toList();
     }
 
@@ -291,7 +306,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
             .orElseThrow(() -> new IllegalStateException("Ray job '" + submissionId + "' no longer exists, it may have been deleted from the Ray cluster."));
     }
 
-    private void submit(RunContext runContext, HttpClient client, String submissionId, String taskRunId) throws Exception {
+    private void submit(RunContext runContext, HttpClient client, String submissionId, String rTaskRunId) throws Exception {
         var body = new HashMap<String, Object>();
         body.put("entrypoint", runContext.render(entrypoint).as(String.class)
             .orElseThrow(() -> new IllegalArgumentException("`entrypoint` must be set to the command Ray runs, for example `python train.py`.")));
@@ -310,7 +325,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         rMetadata.put("kestra_flow_id", runContext.render("{{ flow.id }}"));
         rMetadata.put("kestra_namespace", runContext.render("{{ flow.namespace }}"));
         rMetadata.put("kestra_execution_id", runContext.render("{{ execution.id }}"));
-        rMetadata.put(TASK_RUN_METADATA_KEY, taskRunId);
+        rMetadata.put(TASK_RUN_METADATA_KEY, rTaskRunId);
         body.put("metadata", rMetadata);
 
         runContext.render(entrypointNumCpus).as(Double.class).ifPresent(value -> body.put("entrypoint_num_cpus", value));
@@ -327,22 +342,37 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         var logger = runContext.logger();
         var outputs = new HashMap<String, Object>();
         var emitted = new int[] { 0 };
-        var warnedLogFailures = new HashSet<String>();
+        var hasWarnedLogFailure = new boolean[] { false };
+        var isLogReadingStopped = new boolean[] { false };
+        var isLogIncomplete = new boolean[] { false };
+        var hasWarnedUnknownStatus = new boolean[] { false };
 
         var job = Await.until(
             RayTasks.tolerantPoll(logger, RayTasks::isTransientHttpError, () ->
             {
                 var current = findRequired(runContext, client, submissionId);
-                if (current.status() == null) {
+                if (current.status() == null && !hasWarnedUnknownStatus[0]) {
+                    hasWarnedUnknownStatus[0] = true;
                     logger.warn("Ray job '{}' has a status this plugin does not recognise, polling continues until it ends", submissionId);
                 }
 
-                try {
-                    emitted[0] = emitNewLogs(runContext, client, submissionId, emitted[0], current.isTerminal(), outputs);
-                } catch (Exception e) {
-                    if (warnedLogFailures.add(String.valueOf(e.getMessage()))) {
-                        logger.warn("Unable to read logs of Ray job '{}', status polling continues: {}", submissionId, e.getMessage());
+                isLogIncomplete[0] = isLogReadingStopped[0];
+                if (!isLogReadingStopped[0]) {
+                    try {
+                        emitted[0] = emitNewLogs(runContext, client, submissionId, emitted[0], current.isTerminal(), outputs);
+                    } catch (Exception e) {
+                        isLogIncomplete[0] = true;
+                        if (ExceptionUtils.indexOfType(e, StreamConstraintsException.class) >= 0) {
+                            isLogReadingStopped[0] = true;
+                            logger.warn("The logs of Ray job '{}' are too large to be read, they are no longer streamed and the job is still followed to completion", submissionId);
+                        } else if (!hasWarnedLogFailure[0]) {
+                            hasWarnedLogFailure[0] = true;
+                            logger.warn("Unable to read logs of Ray job '{}', status polling continues: {}", submissionId, e.getMessage());
+                        }
                     }
+                }
+                if (current.isTerminal() && isLogIncomplete[0]) {
+                    logger.warn("The logs of Ray job '{}' were not fully read, its `outputs` may be incomplete", submissionId);
                 }
                 return current.isTerminal() ? current : null;
             }),

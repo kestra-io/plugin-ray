@@ -5,6 +5,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.NotNull;
+import lombok.*;
+import lombok.experimental.SuperBuilder;
+
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.HttpRequest;
 import io.kestra.core.http.HttpResponse;
@@ -16,11 +21,6 @@ import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Task;
 import io.kestra.core.runners.RunContext;
-
-import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.NotNull;
-import lombok.*;
-import lombok.experimental.SuperBuilder;
 
 @SuperBuilder
 @ToString
@@ -69,7 +69,8 @@ public abstract class AbstractRayJob extends Task {
         return rAddress.endsWith("/") ? rAddress.substring(0, rAddress.length() - 1) : rAddress;
     }
 
-    protected HttpRequest.HttpRequestBuilder request(RunContext runContext, String method, String path) throws IllegalVariableEvaluationException {
+    protected <T> HttpResponse<T> call(RunContext runContext, HttpClient client, String method, String path, Object body, Class<T> responseType)
+        throws IllegalVariableEvaluationException, HttpClientException {
         var request = HttpRequest.builder()
             .uri(URI.create(baseUrl(runContext) + path))
             .method(method);
@@ -78,12 +79,6 @@ public abstract class AbstractRayJob extends Task {
         if (rToken.isPresent()) {
             request.addHeader("Authorization", "Bearer " + rToken.get());
         }
-        return request;
-    }
-
-    protected <T> HttpResponse<T> call(RunContext runContext, HttpClient client, String method, String path, Object body, Class<T> responseType)
-        throws IllegalVariableEvaluationException, HttpClientException {
-        var request = request(runContext, method, path);
         if (body instanceof HttpRequest.RequestBody requestBody) {
             request.body(requestBody);
         } else if (body != null) {

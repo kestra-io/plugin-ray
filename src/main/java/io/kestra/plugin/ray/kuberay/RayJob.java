@@ -9,6 +9,15 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
+import io.fabric8.kubernetes.api.model.GenericKubernetesResourceBuilder;
+import io.fabric8.kubernetes.client.dsl.base.ResourceDefinitionContext;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import lombok.*;
+import lombok.experimental.SuperBuilder;
+
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.annotations.PluginProperty;
@@ -20,19 +29,11 @@ import io.kestra.core.models.tasks.runners.ScriptService;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.core.utils.Await;
+
 import io.kestra.plugin.kubernetes.shared.models.Connection;
 import io.kestra.plugin.kubernetes.shared.services.PodService;
 import io.kestra.plugin.ray.JobStatus;
 import io.kestra.plugin.ray.RayTasks;
-
-import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
-import io.fabric8.kubernetes.api.model.GenericKubernetesResourceBuilder;
-import io.fabric8.kubernetes.client.dsl.base.ResourceDefinitionContext;
-import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotNull;
-import lombok.*;
-import lombok.experimental.SuperBuilder;
 
 @SuperBuilder
 @ToString
@@ -181,7 +182,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
     @Schema(
         title = "Poll frequency",
         description = """
-            Interval between status checks while waiting, it must be positive. Default 5s. A status check that fails is retried, the task fails after 5 consecutive errors.
+            Interval between status checks while waiting, it must be positive. Default 5s. Failed requests to the Kubernetes API are retried by the client.
             """
     )
     @Builder.Default
@@ -205,8 +206,8 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
             .orElseThrow(() -> new IllegalArgumentException("`namespace` must be set to the Kubernetes namespace of the RayJob, for example `ray`."));
         var rPollFrequency = RayTasks.pollFrequency(runContext, pollFrequency);
         var labels = ScriptService.labels(runContext, LABEL_PREFIX);
-        var taskRunId = runContext.render("{{ taskrun.id }}");
-        var baseName = ("kestra-" + taskRunId).toLowerCase();
+        var rTaskRunId = runContext.render("{{ taskrun.id }}");
+        var baseName = ("kestra-" + rTaskRunId).toLowerCase();
 
         try (var client = PodService.client(runContext, connection)) {
             var rayJobs = client.genericKubernetesResources(RAY_JOB).inNamespace(rNamespace);
@@ -232,14 +233,14 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
             }
 
             var rayJob = Await.until(
-                RayTasks.tolerantPoll(logger, RayTasks::isTransientKubernetesError, () ->
+                () ->
                 {
                     var current = rayJobs.withName(name).get();
                     if (current == null) {
                         throw new IllegalStateException("RayJob '" + name + "' no longer exists in namespace '" + rNamespace + "', it may have been deleted or reached its `ttlSecondsAfterFinished`.");
                     }
                     return isDone(current) ? current : null;
-                }),
+                },
                 rPollFrequency
             );
 

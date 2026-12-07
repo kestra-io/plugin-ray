@@ -13,7 +13,6 @@ public record JobDetails(
     @JsonProperty("submission_id") String submissionId,
     JobStatus status,
     String message,
-    String entrypoint,
     @JsonProperty("start_time") Long startTime,
     @JsonProperty("end_time") Long endTime,
     Map<String, String> metadata

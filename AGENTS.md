@@ -45,7 +45,7 @@ plugin-ray/
 ## Local rules
 
 - Base the wording on the implemented packages and classes, not on template README text.
-- The job name is `kestra-<taskRunId>`, and the Ray job metadata (`kestra_task_run_id`) or the RayJob label (`kestra.io/taskrun-id`) carries the task run. On start the task lists the jobs of its task run: reattach to a non-terminal one, else collect a `SUCCEEDED` one, else create `base` or `base-<highest suffix + 1>` (`RayTasks.nextName`). `FAILED` and `STOPPED` jobs are never reused so a Kestra retry reruns, and listing by task run keeps working when the TTL deletes an older job. `taskrun.attemptsCount` cannot be used: a Worker resubmission increments it like a retry.
+- The job name is `kestra-<taskRunId>`, and the Ray job metadata (`kestra_task_run_id`) or the RayJob label (`kestra.io/taskrun-id`) carries the task run. On start `Submit` looks up `kestra-<taskRunId>` first (404 means submit it, a running or succeeded job is used as is) and lists `GET /api/jobs/` only when it ended `FAILED` or `STOPPED`, `RayJob` always lists by label. Resolution: reattach to a non-terminal one, else collect a `SUCCEEDED` one, else create `base` or `base-<highest suffix + 1>` (`RayTasks.nextName`). `FAILED` and `STOPPED` jobs are never reused so a Kestra retry reruns, and listing by task run keeps working when the TTL deletes an older job. `taskrun.attemptsCount` cannot be used: a Worker resubmission increments it like a retry.
 - `kill()` stops or deletes the job, `stop()` is not overridden so a graceful Worker shutdown leaves the job for reattachment.
 
 ## References
