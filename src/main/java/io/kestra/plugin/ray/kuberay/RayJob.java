@@ -173,7 +173,7 @@ public class RayJob extends Task implements RunnableTask<RayJob.Output> {
     @Schema(
         title = "Time to live after the job ends",
         description = """
-            Seconds KubeRay waits after the job ends before deleting its Ray cluster. Must be 0 or more. Only used when `shutdownAfterJobFinishes` is `true`. The `RayJob` resource itself is kept.
+            Seconds KubeRay waits after the job ends before deleting its Ray cluster. Must be 0 or more. Default 0, the cluster is deleted as soon as the job ends. Only used when `shutdownAfterJobFinishes` is `true`. The `RayJob` resource itself is kept.
             """
     )
     @PluginProperty(group = "execution")

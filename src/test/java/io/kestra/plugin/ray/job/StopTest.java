@@ -52,4 +52,13 @@ class StopTest extends RayClusterTest {
 
         assertThat(exception.getMessage(), containsString("can only contain letters, digits"));
     }
+
+    @Test
+    void shouldFailForAnUnknownSubmissionId() {
+        var task = stop("kestra-unknown");
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> task.run(runContext(submit("true").build())));
+
+        assertThat(exception.getMessage(), containsString("does not exist"));
+    }
 }

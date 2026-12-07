@@ -37,6 +37,5 @@ class GetTest extends RayClusterTest {
         var output = get.run(TestsUtils.mockRunContext(runContextFactory, get, Map.of("address", ADDRESS, "job", submissionId)));
 
         assertThat(output.getStatus(), is(JobStatus.SUCCEEDED));
-        assertThat(output.getSubmissionId(), is(submissionId));
     }
 }

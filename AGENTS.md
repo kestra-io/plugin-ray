@@ -16,7 +16,7 @@
 
 Single-module plugin. Source packages under `io.kestra.plugin.ray`:
 
-- `RayTasks` and `JobStatus` are shared by both packages.
+- `RayTasks` (`nextName`, `pollFrequency`) and `JobStatus` are shared by both packages. Transient-error polling lives in `AbstractRayJob`.
 - `job`: `AbstractRayJob` (address, token, HTTP client helpers, 404 lookup), `JobDetails` (Ray job JSON), `Submit`, `Get`, `Stop`. Uses the Kestra core HTTP client, no Ray SDK.
 - `kuberay`: `RayJob`, built on the fabric8 client and the `Connection` model of `plugin-kubernetes-lib`.
 

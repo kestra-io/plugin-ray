@@ -1,20 +1,29 @@
 package io.kestra.plugin.ray.job;
 
+import java.io.IOException;
 import java.net.URI;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
 
+import static io.kestra.core.utils.Rethrow.throwSupplier;
+
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.HttpRequest;
 import io.kestra.core.http.HttpResponse;
 import io.kestra.core.http.client.HttpClient;
 import io.kestra.core.http.client.HttpClientException;
+import io.kestra.core.http.client.HttpClientRequestException;
 import io.kestra.core.http.client.HttpClientResponseException;
 import io.kestra.core.http.client.configurations.HttpConfiguration;
 import io.kestra.core.models.annotations.PluginProperty;
@@ -28,6 +37,7 @@ import io.kestra.core.runners.RunContext;
 @Getter
 @NoArgsConstructor
 public abstract class AbstractRayJob extends Task {
+    private static final int MAX_CONSECUTIVE_POLL_ERRORS = 5;
     private static final Pattern SUBMISSION_ID = Pattern.compile("[A-Za-z0-9_-]+");
 
     @Schema(
@@ -107,10 +117,41 @@ public abstract class AbstractRayJob extends Task {
                 .orElseThrow(() -> new IllegalStateException("Ray returned an empty response for job '%s', check that `address` points to the Ray dashboard.".formatted(submissionId))));
     }
 
-    protected boolean stopJob(RunContext runContext, HttpClient client, String submissionId)
+    protected Optional<Boolean> stopJob(RunContext runContext, HttpClient client, String submissionId)
         throws IllegalVariableEvaluationException, HttpClientException {
-        var response = call(runContext, client, "POST", "/api/jobs/%s/stop".formatted(submissionId), null, Map.class);
-        return response.getBody() != null && Boolean.TRUE.equals(response.getBody().get("stopped"));
+        return callIfFound(runContext, client, "POST", "/api/jobs/%s/stop".formatted(submissionId), Map.class)
+            .map(response -> response.getBody() != null && Boolean.TRUE.equals(response.getBody().get("stopped")));
+    }
+
+    // An error that is transient is logged and retried, only the fifth consecutive one is thrown, a null result keeps waiting
+    protected static <T> Supplier<T> tolerantPoll(Logger logger, Callable<T> poll) throws Exception {
+        var errors = new AtomicInteger();
+        return throwSupplier(() ->
+        {
+            try {
+                var result = poll.call();
+                errors.set(0);
+                return result;
+            } catch (Exception e) {
+                if (!isTransientHttpError(e) || errors.incrementAndGet() >= MAX_CONSECUTIVE_POLL_ERRORS) {
+                    throw e;
+                }
+                logger.warn("Status check failed ({}/{} consecutive errors), retrying: {}", errors.get(), MAX_CONSECUTIVE_POLL_ERRORS, e.getMessage());
+                return null;
+            }
+        });
+    }
+
+    // The core HTTP client wraps timeouts in a RuntimeException caused by an IOException
+    private static boolean isTransientHttpError(Exception e) {
+        if (e instanceof HttpClientRequestException) {
+            return true;
+        }
+        if (e instanceof HttpClientResponseException responseException) {
+            var status = responseException.getResponse() == null ? 0 : responseException.getResponse().getStatus().getCode();
+            return status >= 500 || status == 429;
+        }
+        return e instanceof RuntimeException && e.getCause() instanceof IOException;
     }
 
     protected String renderSubmissionId(RunContext runContext, Property<String> submissionId) throws IllegalVariableEvaluationException {

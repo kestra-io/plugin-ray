@@ -11,10 +11,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,8 +60,8 @@ import io.kestra.plugin.ray.RayTasks;
     description = """
         Submits an entrypoint to the Ray Jobs API, streams its logs into the task logs and fails the task when the Ray job ends `FAILED` or `STOPPED`.
 
-        The `submissionId` is derived from the task run (`kestra-<taskRunId>`), and the Ray job is tagged with the task run ID in its metadata. When a Kestra Worker restarts, the task looks up the Ray jobs of its task run: it reattaches to one that is still running, else collects the result of one that succeeded, else submits a new job.
-        A job that ended `FAILED` or `STOPPED` is never reused, so a Kestra `retry` submits a new job under a numbered `submissionId` (`kestra-<taskRunId>-1`, `-2`, ...). If a Ray job fails while the Worker is down, the restarted task submits a new one instead of reporting the failure.
+        The `submissionId` is derived from the task run (`kestra-<taskRunId>`), and the Ray job is tagged with the task run ID in its metadata. When a Kestra Worker restarts, the task looks for its job by `submissionId`: it reattaches to one that is still running, collects the result of one that succeeded, or submits a new job.
+        A job that ended `FAILED` or `STOPPED` is never reused, so a Kestra `retry` probes `kestra-<taskRunId>-1`, `-2`, ... in order and submits under the first free `submissionId`. If a Ray job fails while the Worker is down, the restarted task submits a new one instead of reporting the failure.
 
         Killing the execution or hitting the task `timeout` stops the Ray job. A graceful Worker shutdown leaves it running so the resubmitted task can reattach.
 
@@ -146,7 +143,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
     @Schema(
         title = "Entrypoint CPUs",
         description = """
-            CPU cores reserved for the entrypoint process, separately from the Ray tasks and actors it creates. Must be 0 or more.
+            CPU cores reserved for the entrypoint process, separately from the Ray tasks and actors it creates. Must be 0 or more. Default 0 (Ray default).
             """
     )
     @PluginProperty(group = "execution")
@@ -155,7 +152,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
     @Schema(
         title = "Entrypoint GPUs",
         description = """
-            GPUs reserved for the entrypoint process, separately from the Ray tasks and actors it creates. Must be 0 or more.
+            GPUs reserved for the entrypoint process, separately from the Ray tasks and actors it creates. Must be 0 or more. Default 0 (Ray default).
             """
     )
     @PluginProperty(group = "execution")
@@ -223,7 +220,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         var rTaskRunId = runContext.render("{{ taskrun.id }}");
 
         try (var client = client(runContext)) {
-            var target = resolve(runContext, client, SUBMISSION_ID_PREFIX + rTaskRunId, rTaskRunId);
+            var target = resolve(runContext, client, SUBMISSION_ID_PREFIX + rTaskRunId);
             var submissionId = target.submissionId();
 
             killable.set(() -> stopRayJob(runContext, submissionId));
@@ -261,24 +258,19 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
     private record Target(String submissionId, JobDetails existing) {
     }
 
-    private Target resolve(RunContext runContext, HttpClient client, String baseSubmissionId, String rTaskRunId) throws Exception {
-        var baseJob = findJob(runContext, client, baseSubmissionId);
-        if (baseJob.isEmpty()) {
-            return new Target(baseSubmissionId, null);
+    // Probes kestra-<id>, kestra-<id>-1, ... until the first missing one: a job that did not end FAILED or STOPPED is reused, else the first missing name is submitted
+    private Target resolve(RunContext runContext, HttpClient client, String baseSubmissionId) throws Exception {
+        var submissionId = baseSubmissionId;
+        for (var attempt = 1;; attempt++) {
+            var job = findJob(runContext, client, submissionId);
+            if (job.isEmpty()) {
+                return new Target(submissionId, null);
+            }
+            if (!job.get().isTerminal() || job.get().isSucceeded()) {
+                return new Target(submissionId, job.get());
+            }
+            submissionId = "%s-%d".formatted(baseSubmissionId, attempt);
         }
-        if (!baseJob.get().isTerminal() || baseJob.get().isSucceeded()) {
-            return new Target(baseSubmissionId, baseJob.get());
-        }
-
-        var taskRunJobs = new ArrayList<>(findTaskRunJobs(runContext, client, rTaskRunId));
-        if (taskRunJobs.stream().noneMatch(job -> baseSubmissionId.equals(job.submissionId()))) {
-            taskRunJobs.add(baseJob.get());
-        }
-        var existing = taskRunJobs.stream().filter(job -> !job.isTerminal()).findFirst()
-            .or(() -> taskRunJobs.stream().filter(JobDetails::isSucceeded).findFirst());
-        return existing
-            .map(job -> new Target(job.submissionId(), job))
-            .orElseGet(() -> new Target(RayTasks.nextName(baseSubmissionId, taskRunJobs.stream().map(JobDetails::submissionId).toList()), null));
     }
 
     private void stopRayJob(RunContext runContext, String submissionId) {
@@ -288,17 +280,6 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         } catch (Exception e) {
             runContext.logger().warn("Unable to stop Ray job '{}'", submissionId, e);
         }
-    }
-
-    private List<JobDetails> findTaskRunJobs(RunContext runContext, HttpClient client, String rTaskRunId) throws Exception {
-        var response = call(runContext, client, "GET", "/api/jobs/", null, JobDetails[].class);
-        if (response.getBody() == null) {
-            return List.of();
-        }
-
-        return Arrays.stream(response.getBody())
-            .filter(job -> job.submissionId() != null && job.metadata() != null && rTaskRunId.equals(job.metadata().get(TASK_RUN_METADATA_KEY)))
-            .toList();
     }
 
     private JobDetails findRequired(RunContext runContext, HttpClient client, String submissionId) throws Exception {
@@ -338,7 +319,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         call(runContext, client, "POST", "/api/jobs/", body, Map.class);
     }
 
-    private Output waitForJob(RunContext runContext, HttpClient client, String submissionId, Duration pollFrequency) throws Exception {
+    private Output waitForJob(RunContext runContext, HttpClient client, String submissionId, Duration rPollFrequency) throws Exception {
         var logger = runContext.logger();
         var outputs = new HashMap<String, Object>();
         var emitted = new int[] { 0 };
@@ -348,7 +329,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
         var hasWarnedUnknownStatus = new boolean[] { false };
 
         var job = Await.until(
-            RayTasks.tolerantPoll(logger, RayTasks::isTransientHttpError, () ->
+            tolerantPoll(logger, () ->
             {
                 var current = findRequired(runContext, client, submissionId);
                 if (current.status() == null && !hasWarnedUnknownStatus[0]) {
@@ -376,7 +357,7 @@ public class Submit extends AbstractRayJob implements RunnableTask<Submit.Output
                 }
                 return current.isTerminal() ? current : null;
             }),
-            pollFrequency
+            rPollFrequency
         );
 
         var output = output(runContext, job, outputs);

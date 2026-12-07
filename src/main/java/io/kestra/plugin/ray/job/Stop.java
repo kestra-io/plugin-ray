@@ -58,7 +58,8 @@ public class Stop extends AbstractRayJob implements RunnableTask<Stop.Output> {
 
         try (var client = client(runContext)) {
             return Output.builder()
-                .stopped(stopJob(runContext, client, rSubmissionId))
+                .stopped(stopJob(runContext, client, rSubmissionId)
+                    .orElseThrow(() -> new IllegalArgumentException("Ray job '%s' does not exist, check the `submissionId`.".formatted(rSubmissionId))))
                 .build();
         }
     }

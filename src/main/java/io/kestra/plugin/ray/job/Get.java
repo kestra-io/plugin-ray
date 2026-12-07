@@ -66,7 +66,6 @@ public class Get extends AbstractRayJob implements RunnableTask<Get.Output> {
                 .orElseThrow(() -> new IllegalArgumentException("Ray job '%s' does not exist, check the `submissionId`.".formatted(rSubmissionId)));
 
             return Output.builder()
-                .submissionId(job.submissionId())
                 .status(job.status())
                 .message(job.message())
                 .startTime(job.startInstant())
@@ -80,14 +79,6 @@ public class Get extends AbstractRayJob implements RunnableTask<Get.Output> {
     @Builder
     @Getter
     public static class Output implements io.kestra.core.models.tasks.Output {
-        @Schema(
-            title = "Submission ID",
-            description = """
-                Ray submission ID of the job.
-                """
-        )
-        private final String submissionId;
-
         @Schema(
             title = "Job status",
             description = """

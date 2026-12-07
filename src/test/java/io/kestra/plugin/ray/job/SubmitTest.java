@@ -1,5 +1,8 @@
 package io.kestra.plugin.ray.job;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -10,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import io.kestra.core.models.executions.LogEntry;
 import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.NamespaceFiles;
 import io.kestra.core.models.tasks.RunnableTaskException;
 import io.kestra.core.queues.QueueFactoryInterface;
 import io.kestra.core.queues.QueueInterface;
@@ -58,6 +62,23 @@ class SubmitTest extends RayClusterTest {
         assertThat(logs.stream().filter(log -> "first-line".equals(log.getMessage())).count(), is(1L));
         assertThat(logs.stream().filter(log -> "last-line".equals(log.getMessage())).count(), is(1L));
         assertThat(logs.stream().anyMatch(log -> log.getMessage() != null && log.getMessage().startsWith("::{")), is(false));
+    }
+
+    @Test
+    void shouldApplyEnvVarsNumCpusAndNamespaceFiles() throws Exception {
+        var task = submit("python -c \"import os; print('::{\\\"outputs\\\": {\\\"env\\\": \\\"' + os.environ['GREETING'] + '\\\", \\\"file\\\": \\\"' + open('greeting.txt').read().strip() + '\\\"}}::')\"")
+            .runtimeEnv(Property.ofValue(Map.of("env_vars", Map.of("GREETING", "hi"))))
+            .entrypointNumCpus(Property.ofValue(1.0))
+            .namespaceFiles(NamespaceFiles.builder().enabled(Property.ofValue(true)).build())
+            .build();
+        var runContext = runContext(task);
+        runContext.storage().namespace().putFile(Path.of("greeting.txt"), new ByteArrayInputStream("from-namespace".getBytes(StandardCharsets.UTF_8)));
+
+        var output = task.run(runContext);
+
+        assertThat(output.getStatus(), is(JobStatus.SUCCEEDED));
+        assertThat(output.getOutputs().get("env"), is("hi"));
+        assertThat(output.getOutputs().get("file"), is("from-namespace"));
     }
 
     @Test
@@ -135,7 +156,7 @@ class SubmitTest extends RayClusterTest {
         var output = task.run(runContext);
 
         assertThat(output.getStatus(), not(JobStatus.SUCCEEDED));
-        assertThat(get(runContext, output.getSubmissionId()).getSubmissionId(), is(output.getSubmissionId()));
+        assertThat(get(runContext, output.getSubmissionId()).getStatus(), not(JobStatus.SUCCEEDED));
 
         task.kill();
     }
